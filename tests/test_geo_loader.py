@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
-from tests.dat_encode import sample_geoip, sample_geosite
+from tests.dat_encode import encode_geoip_list, sample_geoip, sample_geosite
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -95,3 +95,49 @@ class SyntheticFixtureTest(unittest.TestCase):
         self.assertEqual(loaded.lookup_ip("10.9.8.7"), ["PRIVATE", "ZZ"])
         self.assertEqual(loaded.ip_entry_count, 5)
         self.assertEqual(loaded.site_entry_count, 6)
+
+    def test_cross_bucket_and_v4_mapped_inverse(self) -> None:
+        """Prefixes that land in each index bucket and a v4-mapped-only inverse
+        rule stay correct. This pins the `_v4_16` / `_v4_8` / wide-bucket split
+        and the cross-family inverse behavior that the committed fixtures omit.
+        """
+        payload = encode_geoip_list(
+            [
+                ("US216", [(bytes([192, 168, 0, 0]), 17)]),  # lands in _v4_16
+                ("SW11", [(bytes([10, 0, 0, 0]), 9)]),  # lands in _v4_8
+                ("EXACT", [(bytes([198, 51, 100, 0]), 32), (bytes([203, 0, 113, 0]), 24)]),
+                (
+                    "NOPE",
+                    [(b"\x00" * 10 + b"\xff\xff" + bytes([203, 0, 113, 0]), 120)],
+                    True,  # inverse rule, v4-mapped-only
+                ),
+            ]
+        )
+        dataset = GeoDataset.from_bytes(payload, b"")
+        self.assertEqual(dataset.lookup_ip("192.168.1.5"), ["US216", "NOPE"])
+        self.assertNotIn("US216", dataset.lookup_ip("192.169.0.1"))
+        self.assertEqual(dataset.lookup_ip("10.20.30.40"), ["SW11", "NOPE"])
+        self.assertNotIn("SW11", dataset.lookup_ip("9.255.255.255"))
+        self.assertEqual(dataset.lookup_ip("198.51.100.0"), ["EXACT", "NOPE"])
+        self.assertNotIn("EXACT", dataset.lookup_ip("198.51.100.7"))
+        # Inside the inverse v4 range (literal and v4-mapped) -> NOPE excluded.
+        self.assertEqual(dataset.lookup_ip("203.0.113.9"), ["EXACT"])
+        self.assertEqual(dataset.lookup_ip("::ffff:203.0.113.9"), ["EXACT"])
+        # Outside the inverse range -> NOPE matches.
+        self.assertEqual(dataset.lookup_ip("200.0.0.5"), ["NOPE"])
+
+    def test_ipv6_wide_and_nonmapped_inverse(self) -> None:
+        """A wide IPv6 prefix (::/0) matches through the v6 wide bucket, and
+        an inverse rule on a /32 still excludes addresses inside its range.
+        """
+        payload = encode_geoip_list(
+            [
+                ("V6WIDE", [(bytes(16), 0)]),  # ::/0, v6 wide bucket
+                ("NO6", [(bytes.fromhex("20010db8" + "00" * 12), 32)], True),
+            ]
+        )
+        dataset = GeoDataset.from_bytes(payload, b"")
+        self.assertEqual(dataset.lookup_ip("2001::1"), ["V6WIDE", "NO6"])
+        self.assertEqual(dataset.lookup_ip("2001:db9::1"), ["V6WIDE", "NO6"])
+        # Inside the inverse v6 range -> NO6 excluded.
+        self.assertEqual(dataset.lookup_ip("2001:db8::1"), ["V6WIDE"])
