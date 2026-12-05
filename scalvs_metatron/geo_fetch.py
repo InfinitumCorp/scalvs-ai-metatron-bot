@@ -127,6 +127,8 @@ def load_lock(path: Path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise GeoFetchError(f"geo lockfile not found: {path}") from exc
+    except OSError as exc:
+        raise GeoFetchError(f"geo lockfile cannot be read: {path}") from exc
     except json.JSONDecodeError as exc:
         raise GeoFetchError(f"geo lockfile is not valid JSON: {path}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("datasets"), list):

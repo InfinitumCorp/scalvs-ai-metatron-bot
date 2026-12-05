@@ -199,6 +199,18 @@ class FetchBehaviorTest(unittest.TestCase):
             self.assertEqual(again.downloads, [])
             self.assertEqual(len(again.reads), 2)
 
+    def test_lockfile_os_error_is_wrapped(self) -> None:
+        with self._temp() as dest:
+            # A directory at the lock path cannot be read as a file.
+            with self.assertRaises(GeoFetchError) as caught:
+                load_lock(dest)
+            self.assertIn("cannot be read", str(caught.exception))
+            code = main(
+                ["--lock", str(dest), "--dest", str(dest / "out")],
+                transport=MapTransport({}),
+            )
+            self.assertEqual(code, 1)
+
     def test_official_sum_mismatch_stops_before_download(self) -> None:
         lock, files = self._pair(b"geoip-bytes", b"site-bytes")
         files[lock["datasets"][0]["sha256_url"]] = b"0" * 64 + b"  geoip.dat\n"
