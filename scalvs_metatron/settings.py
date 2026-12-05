@@ -47,14 +47,16 @@ def env_geo_override() -> bool | None:
 
 @contextmanager
 def _settings_lock(target: Path):
-    """Serialize concurrent writers on one settings file.
+    """Serialize concurrent writers on one settings file with a bounded wait.
 
     On Windows, another process holding the settings file open without
     FILE_SHARE_DELETE makes ``os.replace`` fail with PermissionError, and
     reading while a writer replaces the file fails the same way; the same
     kind of sharing violation appears between processes elsewhere. An
     advisory exclusive lock (msvcrt.locking on Windows, fcntl.flock
-    elsewhere) over a sidecar ``<name>.lock`` file closes that window.
+    elsewhere) over a sidecar ``<name>.lock`` file closes that window. A
+    process that cannot take the lock within ``_LOCK_TIMEOUT_SECONDS``
+    raises instead of blocking forever behind a hung owner.
     """
 
     import errno
@@ -67,7 +69,6 @@ def _settings_lock(target: Path):
         except OSError as exc:
             raise SettingsError(f"settings file cannot be written: {target}") from exc
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
-        locked = False
         while True:
             try:
                 if os.name == "nt":
@@ -77,24 +78,28 @@ def _settings_lock(target: Path):
                 else:
                     import fcntl
 
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                locked = True
+                    # Non-blocking with our own bounded retry: a plain
+                    # blocking LOCK_EX would wait forever if another process
+                    # hangs while holding the lock, and _LOCK_TIMEOUT_SECONDS
+                    # promises a bounded wait on every platform.
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError as exc:
                 # msvcrt LK_LOCK already retries for ~10 s internally, so an
-                # error here is a genuine failure (or a dead owner): give up.
-                if (
-                    os.name == "nt"
-                    and exc.errno in (errno.EACCES, errno.EDEADLOCK)
-                    and time.monotonic() < deadline
-                ):
-                    time.sleep(0.05)
-                    continue
-                raise SettingsError(
-                    f"settings file cannot be written: {target}"
-                ) from exc
-        if not locked:  # pragma: no cover - loop only exits via break/raise
-            raise SettingsError(f"settings file cannot be written: {target}")
+                # error there is a genuine failure (or a dead owner): give up.
+                if os.name == "nt":
+                    busy = exc.errno in (errno.EACCES, errno.EDEADLOCK)
+                else:
+                    busy = exc.errno in (
+                        getattr(errno, "EAGAIN", 11),
+                        getattr(errno, "EWOULDBLOCK", 11),
+                        errno.EACCES,
+                    )
+                if not busy or time.monotonic() >= deadline:
+                    raise SettingsError(
+                        f"settings file cannot be written: {target}"
+                    ) from exc
+                time.sleep(0.05)
         try:
             yield
         finally:
