@@ -126,6 +126,48 @@ class SyntheticFixtureTest(unittest.TestCase):
         # Outside the inverse range -> NOPE matches.
         self.assertEqual(dataset.lookup_ip("200.0.0.5"), ["NOPE"])
 
+    def test_bucket_boundary_prefixes(self) -> None:
+        """Prefixes at the bucket boundaries (16 vs 15, 8 vs 7 for IPv4 and
+        16 for IPv6) are placed in the right bucket yet still match their
+        whole network, including the first and last address.
+        """
+        payload = encode_geoip_list(
+            [
+                ("P16", [(bytes([100, 64, 0, 0]), 16)]),  # _v4_16 boundary
+                ("P15", [(bytes([100, 66, 0, 0]), 15)]),  # _v4_8 (prefix < 16)
+                ("P8", [(bytes([198, 18, 0, 0]), 8)]),  # _v4_8 boundary
+                ("P7", [(bytes([203, 0, 0, 0]), 7)]),  # _v4_wide (prefix < 8)
+                (
+                    "S16",
+                    [(bytes.fromhex("20010db8" + "00" * 12), 112)],
+                ),  # _v6_16 lower boundary
+                (
+                    "S15",
+                    [(bytes.fromhex("20010db9" + "00" * 12), 111)],
+                ),  # _v6_wide (prefix < 16)
+            ]
+        )
+        dataset = GeoDataset.from_bytes(payload, b"")
+        # /16 lands in the /16 bucket keyed on bits 0..15
+        self.assertEqual(dataset.lookup_ip("100.64.255.254"), ["P16"])
+        self.assertEqual(dataset.lookup_ip("100.65.0.1"), [])
+        # /15 spans two /16 buckets: both halves must match via _v4_8
+        self.assertEqual(dataset.lookup_ip("100.66.77.88"), ["P15"])
+        self.assertEqual(dataset.lookup_ip("100.67.255.255"), ["P15"])
+        self.assertEqual(dataset.lookup_ip("100.68.0.0"), [])
+        # /8 spans the whole 198.0.0.0/8 block; anything in another octet stays out
+        self.assertEqual(dataset.lookup_ip("198.19.255.255"), ["P8"])
+        self.assertEqual(dataset.lookup_ip("199.0.0.0"), [])
+        # /7 is wide but still bounded to two /8 blocks
+        self.assertEqual(dataset.lookup_ip("203.127.0.1"), ["P7"])
+        self.assertEqual(dataset.lookup_ip("202.255.255.255"), ["P7"])
+        self.assertEqual(dataset.lookup_ip("204.0.0.0"), [])
+        # /112 v6 goes through the keyed bucket; /111 through the wide one
+        self.assertEqual(dataset.lookup_ip("2001:db8:0:0:0:0:0:1"), ["S16"])
+        self.assertNotIn("S16", dataset.lookup_ip("2001:db8:0:0:0:1::"))
+        self.assertEqual(dataset.lookup_ip("2001:db9::"), ["S15"])
+        self.assertNotIn("S15", dataset.lookup_ip("2001:dbe::"))
+
     def test_ipv6_wide_and_nonmapped_inverse(self) -> None:
         """A wide IPv6 prefix (::/0) matches through the v6 wide bucket, and
         an inverse rule on a /32 still excludes addresses inside its range.
