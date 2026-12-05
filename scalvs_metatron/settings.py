@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from scalvs_metatron.paths import settings_path
@@ -15,6 +18,7 @@ from scalvs_metatron.paths import settings_path
 ENV_GEO_ENABLED = "INFINITUM_GEO_ENABLED"
 _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
+_LOCK_TIMEOUT_SECONDS = 10.0
 
 
 class SettingsError(ValueError):
@@ -41,9 +45,78 @@ def env_geo_override() -> bool | None:
     )
 
 
-def read_settings(path: Path | str | None = None) -> dict:
-    """Return the raw settings object. Missing file yields an empty object."""
-    target = settings_path(path)
+@contextmanager
+def _settings_lock(target: Path):
+    """Serialize concurrent writers on one settings file.
+
+    On Windows, another process holding the settings file open without
+    FILE_SHARE_DELETE makes ``os.replace`` fail with PermissionError, and
+    reading while a writer replaces the file fails the same way; the same
+    kind of sharing violation appears between processes elsewhere. An
+    advisory exclusive lock (msvcrt.locking on Windows, fcntl.flock
+    elsewhere) over a sidecar ``<name>.lock`` file closes that window.
+    """
+
+    import errno
+
+    lock_path = target.with_name(target.name + ".lock")
+    handle = None
+    try:
+        try:
+            handle = open(lock_path, "a+b")
+        except OSError as exc:
+            raise SettingsError(f"settings file cannot be written: {target}") from exc
+        deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+        locked = False
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                locked = True
+                break
+            except OSError as exc:
+                # msvcrt LK_LOCK already retries for ~10 s internally, so an
+                # error here is a genuine failure (or a dead owner): give up.
+                if (
+                    os.name == "nt"
+                    and exc.errno in (errno.EACCES, errno.EDEADLOCK)
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.05)
+                    continue
+                raise SettingsError(
+                    f"settings file cannot be written: {target}"
+                ) from exc
+        if not locked:  # pragma: no cover - loop only exits via break/raise
+            raise SettingsError(f"settings file cannot be written: {target}")
+        try:
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass  # best-effort unlock; the OS releases it at close
+    finally:
+        if handle is not None:
+            handle.close()
+
+
+def _read_settings_unlocked(target: Path) -> dict:
+    """Parse one settings file. Missing file yields an empty object."""
     if not target.is_file():
         return {}
     try:
@@ -57,6 +130,21 @@ def read_settings(path: Path | str | None = None) -> dict:
     if not isinstance(data, dict):
         raise SettingsError(f"settings file must be a JSON object: {target}")
     return data
+
+
+def read_settings(path: Path | str | None = None) -> dict:
+    """Return the raw settings object. Missing file yields an empty object.
+
+    Reading holds the same cross-process lock as writing so a reader never
+    observes the moment the writer swaps the file into place.
+    """
+    target = settings_path(path)
+    if not target.is_file():
+        return {}
+    with _settings_lock(target):
+        # The file can disappear (or appear) while we wait for the lock;
+        # the unlocked helper treats a vanished file as empty.
+        return _read_settings_unlocked(target)
 
 
 def saved_geo_routing(path: Path | str | None = None) -> bool:
@@ -109,18 +197,30 @@ def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
     if not isinstance(enabled, bool):
         raise SettingsError("geo_routing must be a boolean")
     target = settings_path(path)
-    data = read_settings(target)
-    data["geo_routing"] = enabled
+    # Create the parent first: both the sidecar lock file and the settings
+    # file live there. exist_ok keeps concurrent creators from failing.
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
-        temporary = target.with_name(target.name + ".tmp")
-        temporary.write_text(payload, encoding="utf-8")
-        os.chmod(temporary, 0o600)
-        temporary.replace(target)
-        os.chmod(target, 0o600)
     except OSError as exc:
         raise SettingsError(f"settings file cannot be written: {target}") from exc
+    with _settings_lock(target):
+        data = _read_settings_unlocked(target)
+        data["geo_routing"] = enabled
+        payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        # A per-writer temporary name keeps two writers from staging to the
+        # same file; the lock keeps readers out of the replace window.
+        temporary = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(payload, encoding="utf-8")
+            os.chmod(temporary, 0o600)
+            temporary.replace(target)
+            os.chmod(target, 0o600)
+        except OSError as exc:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise SettingsError(f"settings file cannot be written: {target}") from exc
     return target
 
 

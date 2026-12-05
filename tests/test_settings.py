@@ -32,6 +32,15 @@ class SettingsTest(unittest.TestCase):
                 set_geo_routing(True, nested)
             self.assertFalse(nested.exists())
 
+    def test_write_creates_missing_config_directories(self) -> None:
+        """The config directory itself may not exist yet; set_geo_routing
+        must create it (parents included) before staging the file.
+        """
+        with TemporaryDirectory() as tmp:
+            nested = Path(tmp) / "a" / "b" / "settings.json"
+            set_geo_routing(True, nested)
+            self.assertTrue(saved_geo_routing(nested))
+
     def test_unreadable_config_file_raises_settings_error(self) -> None:
         with TemporaryDirectory() as tmp:
             settings_file = Path(tmp) / "settings.json"
@@ -84,9 +93,43 @@ class SettingsTest(unittest.TestCase):
 
     def test_atomic_write_leaves_no_temporary_file(self) -> None:
         set_geo_routing(True, self.config)
+        # The sidecar .lock file (cross-process write lock) is expected to
+        # remain; no staged *.tmp file may survive a completed write.
         leftovers = [
             name for name in self.config.parent.iterdir()
-            if name.name.startswith(self.config.name + ".")
+            if name.name != self.config.name
+            and name.name != self.config.name + ".lock"
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_concurrent_writers_all_succeed(self) -> None:
+        """Concurrent set_geo_routing calls must not collide on the staging
+        file. A fixed "<name>.tmp" made writers truncate or remove each
+        other's temp file, so most concurrent writes failed with
+        SettingsError and one could win with torn content.
+        """
+        import threading
+
+        errors: list[BaseException] = []
+
+        def writer(value: bool) -> None:
+            try:
+                set_geo_routing(value, self.config)
+            except BaseException as exc:  # pragma: no cover - collected below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer, args=(i % 2 == 0,)) for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        stored = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertIn(stored["geo_routing"], (True, False))
+        leftovers = [
+            name for name in self.config.parent.iterdir()
+            if name.name != self.config.name
+            and name.name != self.config.name + ".lock"
         ]
         self.assertEqual(leftovers, [])
 
