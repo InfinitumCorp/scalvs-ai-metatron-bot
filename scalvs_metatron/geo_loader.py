@@ -459,10 +459,13 @@ class GeoDataset:
 
     @classmethod
     def from_files(cls, geoip_path: Path | str, geosite_path: Path | str) -> GeoDataset:
-        return cls.from_bytes(
-            Path(geoip_path).read_bytes(),
-            Path(geosite_path).read_bytes(),
-        )
+        def read(path: Path | str) -> bytes:
+            try:
+                return Path(path).read_bytes()
+            except OSError as exc:
+                raise GeoDataError(f"geo dataset {path} cannot be read: {exc}") from exc
+
+        return cls.from_bytes(read(geoip_path), read(geosite_path))
 
     @property
     def ip_entry_count(self) -> int:

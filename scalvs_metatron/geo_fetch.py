@@ -204,20 +204,31 @@ class UrlTransport:
             raise
         except Exception as exc:
             raise GeoFetchError(f"download failed for {_safe_url(url)}") from exc
-        with response:
-            validate_redirect(response.geturl())
-            written = 0
-            with dest.open("wb") as handle:
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > _MAX_DATASET_BYTES:
-                        raise GeoFetchError(
-                            f"download exceeded {_MAX_DATASET_BYTES} bytes for {_safe_url(url)}"
-                        )
-                    handle.write(chunk)
+        try:
+            with response:
+                validate_redirect(response.geturl())
+                written = 0
+                with dest.open("wb") as handle:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > _MAX_DATASET_BYTES:
+                            raise GeoFetchError(
+                                f"download exceeded {_MAX_DATASET_BYTES} bytes for {_safe_url(url)}"
+                            )
+                        handle.write(chunk)
+        except GeoFetchError:
+            raise
+        except OSError as exc:
+            raise GeoFetchError(
+                f"download could not be read or written for {_safe_url(url)}: {exc}"
+            ) from exc
+        except Exception as exc:
+            raise GeoFetchError(
+                f"download interrupted for {_safe_url(url)}: {exc}"
+            ) from exc
 
     def _read(self, url: str, limit: int) -> bytes:
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
@@ -227,9 +238,16 @@ class UrlTransport:
             raise
         except Exception as exc:
             raise GeoFetchError(f"download failed for {_safe_url(url)}") from exc
-        with response:
-            validate_redirect(response.geturl())
-            data = response.read(limit + 1)
+        try:
+            with response:
+                validate_redirect(response.geturl())
+                data = response.read(limit + 1)
+        except GeoFetchError:
+            raise
+        except Exception as exc:
+            raise GeoFetchError(
+                f"response read failed for {_safe_url(url)}: {exc}"
+            ) from exc
         if len(data) > limit:
             raise GeoFetchError(f"response exceeded {limit} bytes for {_safe_url(url)}")
         return data

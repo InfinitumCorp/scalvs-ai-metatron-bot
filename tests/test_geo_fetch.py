@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
 import subprocess
 import unittest
 from pathlib import Path
@@ -331,6 +332,83 @@ class FetchBehaviorTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue((dest / "out" / "geoip.dat").is_file())
             self.assertFalse((dest / "out" / "geosite.dat").exists())
+
+    def test_truncated_chunked_download_is_wrapped(self) -> None:
+        """A server that aborts mid-body (chunked transfer cut short) raises
+        http.client.IncompleteRead from response.read(). That is not an
+        OSError, so it must be wrapped by the transport itself; otherwise it
+        escapes fetch_datasets and the CLI prints a traceback.
+        """
+        import ssl
+        import subprocess
+        import tempfile
+        import http.server
+        import urllib.request
+        import threading
+
+        with self._temp() as work:
+            certdir = Path(work) / "cert"
+            certdir.mkdir()
+            key, crt = certdir / "key.pem", certdir / "crt.pem"
+            try:
+                subprocess.run(
+                    ["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                     "-keyout", str(key), "-out", str(crt), "-days", "1",
+                     "-nodes", "-subj", "/CN=127.0.0.1"],
+                    check=True, capture_output=True,
+                )
+            except (OSError, subprocess.CalledProcessError):
+                self.skipTest("openssl is unavailable")
+
+            class Truncating(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def do_GET(self):
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(b"5\r\nhello\r\n")
+                        self.wfile.flush()
+                        self.wfile.write(b"400\r\n")  # announce, then abort
+                        self.wfile.flush()
+                        self.connection.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+
+                def log_message(self, *args):
+                    pass
+
+            srv = http.server.HTTPServer(("127.0.0.1", 0), Truncating)
+            port = srv.server_address[1]
+            sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            sctx.load_cert_chain(crt, key)
+            srv.socket = sctx.wrap_socket(srv.socket, server_side=True)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+            # Trust only the throwaway probe certificate.
+            cctx = ssl.create_default_context()
+            cctx.check_hostname = False
+            cctx.verify_mode = ssl.CERT_NONE
+            from scalvs_metatron.geo_fetch import UrlTransport, _GuardRedirect
+            from scalvs_metatron import geo_fetch as fetch_module
+
+            original_validate = fetch_module.validate_redirect
+            fetch_module.validate_redirect = lambda url: None
+            try:
+                transport = object.__new__(UrlTransport)
+                transport._opener = urllib.request.build_opener(
+                    _GuardRedirect(),
+                    urllib.request.HTTPSHandler(context=cctx),
+                )
+                dest = Path(work) / "x.partial"
+                with self.assertRaises(GeoFetchError) as caught:
+                    transport.download(f"https://127.0.0.1:{port}/geoip.dat", dest)
+                self.assertIn("download interrupted", str(caught.exception))
+            finally:
+                fetch_module.validate_redirect = original_validate
+                srv.shutdown()
+                srv.server_close()
 
     def _temp(self):
         import tempfile

@@ -57,6 +57,23 @@ class HandBuiltProtobufTest(unittest.TestCase):
         with self.assertRaises(GeoDataError):
             dataset.lookup_ip("not-an-ip")
 
+    def test_from_files_wraps_os_errors(self) -> None:
+        """A dataset path that cannot be read (directory, deleted between the
+        checksum and load steps) surfaces as GeoDataError, matching what the
+        CLI catches, instead of a raw OSError traceback.
+        """
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "geoip.dat").mkdir()  # a directory cannot be read as bytes
+            # Reading a directory raises PermissionError on Windows and
+            # IsADirectoryError elsewhere; both are OSError.
+            with self.assertRaises(GeoDataError) as caught:
+                GeoDataset.from_files(base / "geoip.dat", base / "geosite.dat")
+            self.assertIn("cannot be read", str(caught.exception))
+            self.assertIn("geoip.dat", str(caught.exception))
+
 
 class SyntheticFixtureTest(unittest.TestCase):
     @classmethod
