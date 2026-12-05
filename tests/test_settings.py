@@ -43,13 +43,26 @@ class SettingsTest(unittest.TestCase):
     def test_persist_round_trip_and_file_mode(self) -> None:
         set_geo_routing(True, self.config)
         self.assertTrue(saved_geo_routing(self.config))
-        mode = stat.S_IMODE(self.config.stat().st_mode)
-        self.assertEqual(mode, 0o600)
+        # chmod(0o600) is a real, verifiable result on POSIX. Windows does not
+        # round-trip POSIX permission bits through stat (the file reports
+        # 0o666 there), so the restrictive-mode guarantee is asserted only
+        # where the platform honors it.
+        if os.name != "nt":
+            mode = stat.S_IMODE(self.config.stat().st_mode)
+            self.assertEqual(mode, 0o600)
         stored = json.loads(self.config.read_text(encoding="utf-8"))
         self.assertEqual(stored["geo_routing"], True)
         set_geo_routing(False, self.config)
         self.assertFalse(is_geo_enabled(config_path=self.config))
         self.assertEqual(describe_geo_routing(config_path=self.config)["source"], "config")
+
+    def test_atomic_write_leaves_no_temporary_file(self) -> None:
+        set_geo_routing(True, self.config)
+        leftovers = [
+            name for name in self.config.parent.iterdir()
+            if name.name.startswith(self.config.name + ".")
+        ]
+        self.assertEqual(leftovers, [])
 
     def test_preserves_other_keys(self) -> None:
         self.config.write_text('{"theme": "mono"}\n', encoding="utf-8")
