@@ -212,6 +212,14 @@ class FetchBehaviorTest(unittest.TestCase):
             )
             self.assertEqual(code, 1)
 
+    def test_lockfile_invalid_utf8_is_wrapped(self) -> None:
+        with self._temp() as dest:
+            lock_path = dest / "geo.lock.json"
+            lock_path.write_bytes(b'{"datasets": [{"name": "g\xff"}]}')
+            with self.assertRaises(GeoFetchError) as caught:
+                load_lock(lock_path)
+            self.assertIn("not valid UTF-8", str(caught.exception))
+
     def test_existing_file_read_error_is_wrapped(self) -> None:
         import json as jsonlib
         from unittest import mock
@@ -303,6 +311,57 @@ class FetchBehaviorTest(unittest.TestCase):
             self.assertIn("official .sha256sum", str(caught.exception))
             self.assertEqual(transport.downloads, [])
             self.assertFalse((dest / "out" / "geoip.dat").exists())
+
+    def test_replace_failure_is_wrapped_and_cleans_partial(self) -> None:
+        import json as jsonlib
+
+        def entry(source: str, asset: str, save_as: str) -> dict:
+            repo = source.split("/", 1)[1]
+            url = f"https://github.com/{source}/releases/download/t/{asset}"
+            return {
+                "name": save_as,
+                "source": source,
+                "tag": "t",
+                "asset": asset,
+                "url": url,
+                "sha256_url": url + ".sha256sum",
+                "sha256": hashlib.sha256(b"data").hexdigest(),
+                "license": "l",
+                "save_as": save_as,
+            }
+
+        with self._temp() as dest:
+            lock = {
+                "datasets": [
+                    entry("v2fly/geoip", "geoip.dat", "geoip.dat"),
+                    entry("v2fly/domain-list-community", "dlc.dat", "geosite.dat"),
+                ]
+            }
+            lock_path = dest / "lock.json"
+            lock_path.write_text(jsonlib.dumps(lock), encoding="utf-8")
+            out = dest / "out"
+            out.mkdir()
+            # A directory occupying the target name makes os.replace fail.
+            (out / "geosite.dat").mkdir()
+            files = {}
+            for item in lock["datasets"]:
+                files[item["sha256_url"]] = f"{item['sha256']}  {item['asset']}\n".encode()
+                files[item["url"]] = b"data"
+
+            from unittest import mock
+
+            from scalvs_metatron import geo_fetch
+
+            transport = MapTransport(files)
+            with mock.patch.object(
+                geo_fetch,
+                "parse_sha256sum",
+                side_effect=lambda _text, _name: hashlib.sha256(b"data").hexdigest(),
+            ):
+                with self.assertRaises(GeoFetchError) as caught:
+                    fetch_datasets(lock_path, out, transport)
+            self.assertIn("cannot be put in place", str(caught.exception))
+            self.assertFalse(any(path.name.endswith(".partial") for path in out.iterdir()))
 
     def test_downloaded_bytes_mismatch_removes_partial(self) -> None:
         lock, files = self._pair(b"geoip-bytes", b"site-bytes")

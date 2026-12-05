@@ -50,6 +50,8 @@ def read_settings(path: Path | str | None = None) -> dict:
         data = json.loads(target.read_text(encoding="utf-8"))
     except OSError as exc:
         raise SettingsError(f"settings file cannot be read: {target}") from exc
+    except UnicodeDecodeError as exc:
+        raise SettingsError(f"settings file is not valid UTF-8: {target}") from exc
     except json.JSONDecodeError as exc:
         raise SettingsError(f"settings file is not valid JSON: {target}") from exc
     if not isinstance(data, dict):

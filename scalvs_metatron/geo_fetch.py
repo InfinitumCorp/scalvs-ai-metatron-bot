@@ -129,6 +129,8 @@ def load_lock(path: Path) -> dict:
         raise GeoFetchError(f"geo lockfile not found: {path}") from exc
     except OSError as exc:
         raise GeoFetchError(f"geo lockfile cannot be read: {path}") from exc
+    except UnicodeDecodeError as exc:
+        raise GeoFetchError(f"geo lockfile is not valid UTF-8: {path}") from exc
     except json.JSONDecodeError as exc:
         raise GeoFetchError(f"geo lockfile is not valid JSON: {path}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("datasets"), list):
@@ -304,7 +306,12 @@ def fetch_datasets(
                     f"checksum mismatch for {save_as}: downloaded sha256 {actual} "
                     f"does not match expected {expected}. partial file removed."
                 )
-            partial.replace(target)
+            try:
+                partial.replace(target)
+            except OSError as exc:
+                raise GeoFetchError(
+                    f"{save_as} cannot be put in place at {target}: {exc}"
+                ) from exc
         except Exception:
             partial.unlink(missing_ok=True)
             raise

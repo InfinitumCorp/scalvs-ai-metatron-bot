@@ -123,3 +123,11 @@ class SettingsTest(unittest.TestCase):
         self.config.write_text('{"geo_routing": "on"}\n', encoding="utf-8")
         with self.assertRaises(SettingsError):
             saved_geo_routing(self.config)
+
+    def test_invalid_utf8_settings_file(self) -> None:
+        self.config.write_bytes(b'\xff\xfe{"geo_routing": true}')
+        with self.assertRaises(SettingsError) as caught:
+            read_settings(self.config)
+        self.assertIn("not valid UTF-8", str(caught.exception))
+        with self.assertRaises(SettingsError):
+            saved_geo_routing(self.config)
