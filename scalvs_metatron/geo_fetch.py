@@ -7,11 +7,15 @@ never accepts Loyalsoldier or sing-box URLs.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
+import os
 import re
 import sys
+import time
 import urllib.request
+import uuid
 from pathlib import Path
 
 from scalvs_metatron.paths import geo_data_dir, geo_lock_path
@@ -33,6 +37,32 @@ _REDIRECT_HOSTS = {
 _MAX_DATASET_BYTES = 64 * 1024 * 1024
 _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
+_REPLACE_TIMEOUT_SECONDS = 10.0
+
+
+def _transient_replace_error(exc: OSError) -> bool:
+    """Windows sharing violations / transient locks on os.replace."""
+    return exc.errno in (errno.EACCES, errno.EPERM) or "WinError 5" in str(exc)
+
+
+def replace_with_retry(source: Path, target: Path, timeout: float = _REPLACE_TIMEOUT_SECONDS) -> None:
+    """os.replace with a bounded retry for readers in the target's window.
+
+    Another process that holds ``target`` open without FILE_SHARE_DELETE
+    (for example a concurrent fetcher hashing its existing copy) makes the
+    swap fail with PermissionError/WinError 5 for as long as that handle
+    lives. The handle is closed in a moment, so retry briefly instead of
+    failing a fully verified download.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            source.replace(target)
+            return
+        except OSError as exc:
+            if not _transient_replace_error(exc) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 class GeoFetchError(RuntimeError):
@@ -289,7 +319,9 @@ def fetch_datasets(
             print(f"verified existing {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
             written.append(target)
             continue
-        partial = dest_dir / f".{save_as}.partial"
+        # A per-writer staging name keeps two concurrent fetch processes from
+        # truncating or replacing each other's partial download.
+        partial = dest_dir / f".{save_as}.{os.getpid()}.{uuid.uuid4().hex}.partial"
         try:
             try:
                 client.download(entry["url"], partial)
@@ -307,13 +339,17 @@ def fetch_datasets(
                     f"does not match expected {expected}. partial file removed."
                 )
             try:
-                partial.replace(target)
+                replace_with_retry(partial, target)
             except OSError as exc:
                 raise GeoFetchError(
                     f"{save_as} cannot be put in place at {target}: {exc}"
                 ) from exc
         except Exception:
-            partial.unlink(missing_ok=True)
+            # Best effort: never let cleanup mask the original error.
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
             raise
         print(f"verified {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
         written.append(target)

@@ -363,6 +363,58 @@ class FetchBehaviorTest(unittest.TestCase):
             self.assertIn("cannot be put in place", str(caught.exception))
             self.assertFalse(any(path.name.endswith(".partial") for path in out.iterdir()))
 
+    def test_concurrent_fetchers_do_not_share_a_staging_name(self) -> None:
+        """Two fetch processes must not stage into the same .partial file.
+
+        A fixed ".geoip.dat.partial" name let one writer open (or unlink) the
+        staging file another writer was filling, so concurrent runs failed
+        with a raw PermissionError on Windows. Each run now stages under a
+        unique per-process name, so concurrent fetches all succeed.
+        """
+        import threading
+        import time
+
+        lock, files = self._pair(b"geoip-bytes", b"site-bytes")
+
+        class SlowMapTransport(MapTransport):
+            def download(self, url: str, dest: Path) -> None:
+                super().download(url, dest)
+                # Give the other threads the chance to interleave while both
+                # hold their staging files.
+                time.sleep(0.02)
+
+        with self._temp() as dest:
+            lock_path = dest / "geo.lock.json"
+            lock_path.write_text(json.dumps(lock), encoding="utf-8")
+            out = dest / "out"
+            transport = SlowMapTransport(files)
+            errors: list[BaseException] = []
+
+            def worker() -> None:
+                try:
+                    fetch_datasets(lock_path, out, transport)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(errors, [])
+            self.assertEqual(
+                (out / "geoip.dat").read_bytes(), b"geoip-bytes"
+            )
+            self.assertEqual(
+                (out / "geosite.dat").read_bytes(), b"site-bytes"
+            )
+            leftovers = [
+                path.name
+                for path in out.iterdir()
+                if path.name not in ("geoip.dat", "geosite.dat")
+            ]
+            self.assertEqual(leftovers, [])
+
     def test_downloaded_bytes_mismatch_removes_partial(self) -> None:
         lock, files = self._pair(b"geoip-bytes", b"site-bytes")
         files[lock["datasets"][0]["url"]] = b"tampered"
