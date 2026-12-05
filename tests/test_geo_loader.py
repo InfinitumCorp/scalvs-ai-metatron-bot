@@ -90,6 +90,35 @@ class SyntheticFixtureTest(unittest.TestCase):
         self.assertEqual(dataset.lookup_domain("www.xn--bcher-kva.example"), ["idn"])
         self.assertEqual(dataset.skipped_rules, 1)
 
+    def test_domain_results_in_file_order(self) -> None:
+        """lookup_domain returns categories in file order even when different
+        rule types (plain, root, full, regex) match the same domain in a
+        different bucket order, matching the documented contract.
+        """
+        from tests.dat_encode import encode_geosite_list
+
+        payload = encode_geosite_list(
+            [
+                {"code": "A", "domains": [{"value": "xapp", "domain_type": 0}]},
+                {
+                    "code": "B",
+                    "domains": [
+                        {"value": "btest", "domain_type": 2},
+                        {"value": "other.test", "domain_type": 3},
+                    ],
+                },
+                {"code": "C", "domains": [{"value": "exact.test", "domain_type": 3}]},
+                {"code": "D", "domains": [{"value": r"\.test$", "domain_type": 1}]},
+            ]
+        )
+        dataset = GeoDataset.from_bytes(b"", payload)
+        # A via plain, B via root: buckets would answer B before A if grouped
+        # by rule type; file order is A then B.
+        self.assertEqual(dataset.lookup_domain("www.xapp.btest"), ["A", "B"])
+        # C via full, D via regex.
+        self.assertEqual(dataset.lookup_domain("exact.test"), ["C", "D"])
+        self.assertEqual(dataset.lookup_domain("sub.exact.test"), ["D"])
+
     def test_files_round_trip(self) -> None:
         loaded = GeoDataset.from_files(FIXTURES / "geoip.dat", FIXTURES / "geosite.dat")
         self.assertEqual(loaded.lookup_ip("10.9.8.7"), ["PRIVATE", "ZZ"])

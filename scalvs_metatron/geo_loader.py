@@ -414,13 +414,10 @@ class _DomainIndex:
         if not raw:
             return []
         ascii_domain = _ascii_domain(raw)
-        matched: list[int] = []
         seen: set[int] = set()
 
         def add(index: int) -> None:
-            if index not in seen:
-                seen.add(index)
-                matched.append(index)
+            seen.add(index)
 
         for index in self._full.get(ascii_domain, ()):
             add(index)
@@ -436,7 +433,7 @@ class _DomainIndex:
         for pattern, index in self._regex:
             if any(pattern.search(subject) for subject in subjects):
                 add(index)
-        return [self.codes[index] for index in matched]
+        return [self.codes[index] for index in sorted(seen)]
 
 
 class GeoDataset:
