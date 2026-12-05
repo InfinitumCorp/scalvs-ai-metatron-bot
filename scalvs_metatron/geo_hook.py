@@ -39,7 +39,10 @@ def load_configured_dataset() -> GeoDataset:
             raise GeoDataError(
                 f"geo dataset {name} is not in {data_dir}. Run scripts/fetch_geo_data.py."
             )
-        digest = sha256_file(path)
+        try:
+            digest = sha256_file(path)
+        except OSError as exc:
+            raise GeoDataError(f"geo dataset {name} cannot be read: {exc}") from exc
         if digest != expected.get(name):
             raise GeoChecksumError(
                 f"checksum mismatch for {name}: file {digest} does not match "

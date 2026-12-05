@@ -211,6 +211,85 @@ class FetchBehaviorTest(unittest.TestCase):
             )
             self.assertEqual(code, 1)
 
+    def test_existing_file_read_error_is_wrapped(self) -> None:
+        import json as jsonlib
+        from unittest import mock
+
+        from scalvs_metatron import geo_fetch
+
+        def entry(source: str, asset: str, save_as: str) -> dict:
+            repo = source.split("/", 1)[1]
+            url = f"https://github.com/{source}/releases/download/t/{asset}"
+            return {
+                "name": save_as,
+                "source": source,
+                "tag": "t",
+                "asset": asset,
+                "url": url,
+                "sha256_url": url + ".sha256sum",
+                "sha256": "0" * 64,
+                "license": "l",
+                "save_as": save_as,
+            }
+
+        with self._temp() as dest:
+            lock = {
+                "datasets": [
+                    entry("v2fly/geoip", "geoip.dat", "geoip.dat"),
+                    entry("v2fly/domain-list-community", "dlc.dat", "geosite.dat"),
+                ]
+            }
+            lock_path = dest / "lock.json"
+            lock_path.write_text(jsonlib.dumps(lock), encoding="utf-8")
+            (dest / "geoip.dat").write_bytes(b"x")
+            files = {
+                lock["datasets"][0]["sha256_url"]: ("0" * 64 + "  geoip.dat\n").encode(),
+                lock["datasets"][1]["sha256_url"]: ("0" * 64 + "  dlc.dat\n").encode(),
+            }
+            with mock.patch.object(
+                geo_fetch, "sha256_file", side_effect=OSError("boom")
+            ):
+                with self.assertRaises(GeoFetchError) as caught:
+                    fetch_datasets(lock_path, dest, MapTransport(files))
+            self.assertIn("cannot be read", str(caught.exception))
+
+    def test_unwritable_destination_is_wrapped(self) -> None:
+        import json as jsonlib
+
+        def entry(source: str, asset: str, save_as: str) -> dict:
+            repo = source.split("/", 1)[1]
+            url = f"https://github.com/{source}/releases/download/t/{asset}"
+            return {
+                "name": save_as,
+                "source": source,
+                "tag": "t",
+                "asset": asset,
+                "url": url,
+                "sha256_url": url + ".sha256sum",
+                "sha256": hashlib.sha256(b"payload").hexdigest(),
+                "license": "l",
+                "save_as": save_as,
+            }
+
+        with self._temp() as dest:
+            blocker = dest / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            lock = {
+                "datasets": [
+                    entry("v2fly/geoip", "geoip.dat", "geoip.dat"),
+                    entry("v2fly/domain-list-community", "dlc.dat", "geosite.dat"),
+                ]
+            }
+            lock_path = dest / "lock.json"
+            lock_path.write_text(jsonlib.dumps(lock), encoding="utf-8")
+            files = {}
+            for item in lock["datasets"]:
+                files[item["sha256_url"]] = f"{item['sha256']}  {item['asset']}\n".encode()
+            transport = MapTransport(files)
+            with self.assertRaises(GeoFetchError) as caught:
+                fetch_datasets(lock_path, blocker / "nested", transport)
+            self.assertIn("cannot be created", str(caught.exception))
+
     def test_official_sum_mismatch_stops_before_download(self) -> None:
         lock, files = self._pair(b"geoip-bytes", b"site-bytes")
         files[lock["datasets"][0]["sha256_url"]] = b"0" * 64 + b"  geoip.dat\n"

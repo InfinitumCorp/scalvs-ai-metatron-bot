@@ -243,7 +243,10 @@ def fetch_datasets(
     """Download datasets. Raise GeoChecksumError and stop on a mismatch."""
     client = transport or UrlTransport()
     lock = load_lock(lock_path)
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise GeoFetchError(f"destination directory cannot be created: {dest_dir}") from exc
     written: list[Path] = []
     for entry in lock["datasets"]:
         official_text = client.read_text(entry["sha256_url"])
@@ -256,14 +259,28 @@ def fetch_datasets(
                 f"does not match lockfile {expected}. stopped before writing."
             )
         target = dest_dir / save_as
-        if target.is_file() and sha256_file(target) == expected:
+        existing_digest: str | None = None
+        if target.is_file():
+            try:
+                existing_digest = sha256_file(target)
+            except OSError as exc:
+                raise GeoFetchError(f"existing {save_as} cannot be read: {exc}") from exc
+        if existing_digest == expected:
             print(f"verified existing {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
             written.append(target)
             continue
         partial = dest_dir / f".{save_as}.partial"
         try:
-            client.download(entry["url"], partial)
-            actual = sha256_file(partial)
+            try:
+                client.download(entry["url"], partial)
+            except OSError as exc:
+                raise GeoFetchError(
+                    f"download could not be written for {_safe_url(entry['url'])}: {exc}"
+                ) from exc
+            try:
+                actual = sha256_file(partial)
+            except OSError as exc:
+                raise GeoFetchError(f"downloaded {save_as} cannot be read: {exc}") from exc
             if actual != expected:
                 raise GeoChecksumError(
                     f"checksum mismatch for {save_as}: downloaded sha256 {actual} "
