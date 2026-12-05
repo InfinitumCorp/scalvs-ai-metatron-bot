@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import unittest
+from unittest import mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,12 +15,37 @@ from scalvs_metatron.settings import (
     SettingsError,
     describe_geo_routing,
     is_geo_enabled,
+    read_settings,
     saved_geo_routing,
     set_geo_routing,
 )
 
 
 class SettingsTest(unittest.TestCase):
+    def test_unwritable_config_parent_raises_settings_error(self) -> None:
+        with TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            nested = blocker / "settings.json"
+            self.assertFalse(nested.exists())
+            with self.assertRaises(SettingsError):
+                set_geo_routing(True, nested)
+            self.assertFalse(nested.exists())
+
+    def test_unreadable_config_file_raises_settings_error(self) -> None:
+        with TemporaryDirectory() as tmp:
+            settings_file = Path(tmp) / "settings.json"
+            settings_file.write_text("{}", encoding="utf-8")
+            # Simulate an existing file that becomes unreadable at read time.
+            with mock.patch.object(
+                Path, "read_text", side_effect=PermissionError("denied")
+            ):
+                with self.assertRaises(SettingsError) as caught:
+                    read_settings(settings_file)
+                self.assertIn("cannot be read", str(caught.exception))
+                with self.assertRaises(SettingsError):
+                    saved_geo_routing(settings_file)
+
     def setUp(self) -> None:
         self._env = os.environ.get(ENV_GEO_ENABLED)
         os.environ.pop(ENV_GEO_ENABLED, None)

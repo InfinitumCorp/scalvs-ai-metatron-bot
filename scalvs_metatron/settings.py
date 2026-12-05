@@ -48,6 +48,8 @@ def read_settings(path: Path | str | None = None) -> dict:
         return {}
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SettingsError(f"settings file cannot be read: {target}") from exc
     except json.JSONDecodeError as exc:
         raise SettingsError(f"settings file is not valid JSON: {target}") from exc
     if not isinstance(data, dict):
@@ -107,13 +109,16 @@ def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
     target = settings_path(path)
     data = read_settings(target)
     data["geo_routing"] = enabled
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
-    temporary = target.with_name(target.name + ".tmp")
-    temporary.write_text(payload, encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    temporary.replace(target)
-    os.chmod(target, 0o600)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(payload, encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        temporary.replace(target)
+        os.chmod(target, 0o600)
+    except OSError as exc:
+        raise SettingsError(f"settings file cannot be written: {target}") from exc
     return target
 
 
