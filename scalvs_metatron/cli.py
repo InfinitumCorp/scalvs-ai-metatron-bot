@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import math
+import os
 import sys
 from collections.abc import Iterable
 from contextlib import nullcontext
@@ -135,8 +138,41 @@ def _print_toggle(state: dict) -> None:
     print(f"config: {state['config']}")
 
 
+class _OutputClosed(Exception):
+    """The reader of stdout went away, e.g. ``... | head -1``."""
+
+
 def _emit(payload: dict) -> None:
-    print(json.dumps(payload, separators=(",", ":")))
+    # Flush each result: a caller that pipes records in one at a time waits
+    # for the answer before it sends the next one.
+    try:
+        print(json.dumps(payload, separators=(",", ":")), flush=True)
+    except OSError as exc:
+        # Windows reports a closed pipe as EINVAL.
+        if isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL:
+            raise _OutputClosed from exc
+        raise
+
+
+def _discard_stdout() -> None:
+    """Keep the interpreter's exit flush from failing on a closed pipe."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except (OSError, ValueError):
+        pass
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number is out of range: {text}")
+    return value
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not valid JSON")
 
 
 def _print_status(config_path: str | None) -> int:
@@ -163,7 +199,11 @@ def _run_batch(lines: Iterable[bytes], args: argparse.Namespace) -> int:
             text = raw.decode("utf-8-sig").strip()
             if not text:
                 continue
-            record = json.loads(text)
+            # NaN and Infinity would be echoed back as output that strict
+            # JSON readers reject.
+            record = json.loads(
+                text, parse_float=_finite_float, parse_constant=_reject_constant
+            )
             if not isinstance(record, dict):
                 raise ValueError("record must be a JSON object")
             result = handler(record, flag=enabled, dataset=dataset)
@@ -229,3 +269,9 @@ def main(argv: list[str] | None = None) -> int:
     except (SettingsError, GeoDataError, GeoFetchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except _OutputClosed:
+        _discard_stdout()
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130

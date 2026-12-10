@@ -6,6 +6,7 @@ routing is off, so the default path stays unchanged.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from collections.abc import Mapping
 
@@ -102,6 +103,9 @@ def _value(record: Mapping | None, explicit: str | None, key: str) -> str | None
     value = record.get(key)
     if value is None:
         return None
+    # str() of a list or number would look like a lookup that matched nothing.
+    if not isinstance(value, (str, ipaddress.IPv4Address, ipaddress.IPv6Address)):
+        raise GeoDataError(f"{key} must be a string")
     return str(value)
 
 
