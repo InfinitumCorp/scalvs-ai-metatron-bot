@@ -367,8 +367,6 @@ def fetch_datasets(
 def main(
     argv: list[str] | None = None,
     transport: UrlTransport | None = None,
-    default_lock: Path | None = None,
-    default_dest: Path | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(
         prog="fetch_geo_data",
@@ -377,8 +375,8 @@ def main(
             "data directory. Official .sha256sum assets are checked first."
         ),
     )
-    parser.add_argument("--lock", type=Path, default=default_lock or geo_lock_path())
-    parser.add_argument("--dest", type=Path, default=default_dest or geo_data_dir())
+    parser.add_argument("--lock", type=Path, default=geo_lock_path())
+    parser.add_argument("--dest", type=Path, default=geo_data_dir())
     args = parser.parse_args(argv)
     try:
         fetch_datasets(args.lock, args.dest, transport=transport)
