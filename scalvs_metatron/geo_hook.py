@@ -6,12 +6,14 @@ routing is off, so the default path stays unchanged.
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import logging
 from collections.abc import Mapping
 
 from scalvs_metatron.geo_fetch import GeoChecksumError, load_lock, sha256_file
 from scalvs_metatron.geo_loader import GeoDataset, GeoDataError
-from scalvs_metatron.paths import geo_data_dir, geo_lock_path
+from scalvs_metatron.paths import geo_data_dir, geo_lock_path, retry_while_locked
 from scalvs_metatron.settings import is_geo_enabled
 
 logger = logging.getLogger("scalvs_metatron.geo")
@@ -23,6 +25,35 @@ def clear_geo_cache() -> None:
     _CACHE.clear()
 
 
+def dataset_status() -> dict:
+    """Report whether the pinned datasets are on disk and match the lockfile.
+
+    Reads and hashes the files but never parses them or touches the network.
+    Raises GeoFetchError when the lockfile itself cannot be used.
+    """
+    lock_path = geo_lock_path()
+    lock = load_lock(lock_path)
+    data_dir = geo_data_dir()
+    datasets = []
+    for entry in lock["datasets"]:
+        path = data_dir / entry["save_as"]
+        if not path.is_file():
+            state = "missing"
+        else:
+            try:
+                matches = sha256_file(path) == entry["sha256"]
+                state = "ok" if matches else "checksum mismatch"
+            except OSError:
+                state = "unreadable"
+        datasets.append({"name": entry["save_as"], "tag": entry["tag"], "state": state})
+    return {
+        "lockfile": str(lock_path),
+        "data_dir": str(data_dir),
+        "datasets": datasets,
+        "ready": all(item["state"] == "ok" for item in datasets),
+    }
+
+
 def load_configured_dataset() -> GeoDataset:
     """Load the pinned datasets after their checksums match the lockfile."""
     lock_path = geo_lock_path()
@@ -31,30 +62,34 @@ def load_configured_dataset() -> GeoDataset:
     lock = load_lock(lock_path)
     expected = {entry["save_as"]: entry["sha256"] for entry in lock["datasets"]}
     data_dir = geo_data_dir()
-    paths = {}
+    payloads = []
     digests = []
     for name in ("geoip.dat", "geosite.dat"):
         path = data_dir / name
         if not path.is_file():
             raise GeoDataError(
-                f"geo dataset {name} is not in {data_dir}. Run scripts/fetch_geo_data.py."
+                f"geo dataset {name} is not in {data_dir}. "
+                "Run: python -m scalvs_metatron fetch"
             )
+        # Hash and parse the same bytes: reading the file a second time could
+        # pick up content that was swapped in after the check.
         try:
-            digest = sha256_file(path)
+            payload = retry_while_locked(path.read_bytes)
         except OSError as exc:
             raise GeoDataError(f"geo dataset {name} cannot be read: {exc}") from exc
+        digest = hashlib.sha256(payload).hexdigest()
         if digest != expected.get(name):
             raise GeoChecksumError(
                 f"checksum mismatch for {name}: file {digest} does not match "
                 f"lockfile {expected.get(name)}. Refusing to load."
             )
-        paths[name] = path
+        payloads.append(payload)
         digests.append(digest)
     key = (digests[0], digests[1])
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
-    dataset = GeoDataset.from_files(paths["geoip.dat"], paths["geosite.dat"])
+    dataset = GeoDataset.from_bytes(*payloads)
     _CACHE.clear()
     _CACHE[key] = dataset
     if dataset.skipped_rules:
@@ -73,6 +108,9 @@ def _value(record: Mapping | None, explicit: str | None, key: str) -> str | None
     value = record.get(key)
     if value is None:
         return None
+    # str() of a list or number would look like a lookup that matched nothing.
+    if not isinstance(value, (str, ipaddress.IPv4Address, ipaddress.IPv6Address)):
+        raise GeoDataError(f"{key} must be a string")
     return str(value)
 
 

@@ -1,0 +1,117 @@
+"""The indexed lookup and fast CIDR decoder agree with straightforward ones."""
+
+from __future__ import annotations
+
+import ipaddress
+import random
+import unittest
+
+from scalvs_metatron.geo_loader import GeoDataError, GeoDataset, parse_geoip_list
+from tests.dat_encode import (
+    encode_geoip_list,
+    length_field,
+    varint_field,
+)
+
+
+def _expected(entries, text: str) -> list[str]:
+    """Reference matcher built on the standard library."""
+    address = ipaddress.ip_address(text)
+    subjects = [address]
+    if address.version == 6 and address.ipv4_mapped is not None:
+        subjects.append(address.ipv4_mapped)
+    found = []
+    for code, cidrs, inverse in entries:
+        covered = False
+        for raw, prefix in cidrs:
+            network = ipaddress.ip_network((raw, prefix), strict=False)
+            covered = covered or any(subject in network for subject in subjects)
+        if covered != inverse:
+            found.append(code)
+    return found
+
+
+class IndexAgreementTest(unittest.TestCase):
+    def test_random_overlapping_cidrs(self) -> None:
+        rnd = random.Random(1234)
+        # A small address pool forces nesting, duplicates, and shared CIDRs.
+        v4_pool = [bytes([10, rnd.randrange(4), rnd.randrange(4), rnd.randrange(256)]) for _ in range(12)]
+        v6_pool = [bytes([0x20, 0x01, rnd.randrange(3)]) + rnd.randbytes(13) for _ in range(12)]
+        entries = []
+        for number in range(12):
+            cidrs = [(rnd.choice(v4_pool), rnd.choice((0, 5, 8, 15, 16, 24, 31, 32))) for _ in range(3)]
+            cidrs += [(rnd.choice(v6_pool), rnd.choice((3, 16, 24, 32, 64, 127, 128))) for _ in range(3)]
+            # /0 would make every entry match everything; keep only a few.
+            if number % 5:
+                cidrs = [(raw, prefix or 12) for raw, prefix in cidrs]
+            entries.append((f"C{number}", cidrs, number % 4 == 3))
+        dataset = GeoDataset.from_bytes(encode_geoip_list(entries), b"")
+
+        probes = []
+        for raw in v4_pool:
+            value = int.from_bytes(raw, "big")
+            for delta in (-65536, -256, -1, 0, 1, 256, 65536):
+                probes.append(str(ipaddress.IPv4Address(value + delta)))
+            probes.append("::ffff:" + str(ipaddress.IPv4Address(value)))
+        for raw in v6_pool:
+            value = int.from_bytes(raw, "big")
+            for delta in (-(1 << 64), -1, 0, 1, 1 << 64, 1 << 100):
+                probes.append(str(ipaddress.IPv6Address(value + delta)))
+        for probe in probes:
+            with self.subTest(probe=probe):
+                self.assertEqual(dataset.lookup_ip(probe), _expected(entries, probe))
+
+    def test_every_prefix_length_round_trips(self) -> None:
+        for raw, bits in ((bytes([10, 1, 2, 3]), 32), (bytes.fromhex("20010db8" * 4), 128)):
+            for prefix in range(bits + 1):
+                payload = encode_geoip_list([("AA", [(raw, prefix)])])
+                with self.subTest(bits=bits, prefix=prefix):
+                    self.assertEqual(parse_geoip_list(payload), [("AA", False, [(raw, prefix)])])
+
+    def test_non_canonical_cidr_encodings_still_parse(self) -> None:
+        address = bytes([192, 0, 2, 0])
+        variants = {
+            # Same length as the canonical record, different layout.
+            "prefix first": varint_field(2, 24) + length_field(1, address),
+            "prefix omitted": length_field(1, address),
+            "unknown extra field": length_field(1, address) + varint_field(2, 24) + varint_field(9, 1),
+        }
+        for name, cidr in variants.items():
+            entry = length_field(1, b"AA") + length_field(2, cidr)
+            prefix = 0 if name == "prefix omitted" else 24
+            with self.subTest(name):
+                self.assertEqual(
+                    parse_geoip_list(length_field(1, entry)),
+                    [("AA", False, [(address, prefix)])],
+                )
+
+    def test_truncated_cidr_record_is_rejected(self) -> None:
+        entry = length_field(1, b"AA") + b"\x12\x08\x0a\x04\xc0"
+        with self.assertRaises(GeoDataError):
+            parse_geoip_list(length_field(1, entry))
+
+    def test_out_of_range_prefix_is_rejected(self) -> None:
+        for raw, prefix in ((bytes(4), 33), (bytes(16), 129), (bytes(5), 8)):
+            with self.subTest(length=len(raw), prefix=prefix), self.assertRaises(GeoDataError):
+                GeoDataset.from_bytes(encode_geoip_list([("AA", [(raw, prefix)])]), b"")
+
+
+class DomainLengthTest(unittest.TestCase):
+    def test_longest_dns_name_is_looked_up(self) -> None:
+        name = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 61])
+        self.assertEqual(len(name), 253)
+        dataset = GeoDataset.from_bytes(b"", b"")
+        self.assertEqual(dataset.lookup_domain(name), [])
+        # A trailing root dot does not count against the limit.
+        self.assertEqual(dataset.lookup_domain(name + "."), [])
+
+    def test_oversized_domain_is_rejected(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        # Over the DNS limit, over the pre-IDNA limit, and a long non-ASCII name.
+        for name in ("a" * 254, "a." * 100_000 + "com", "\u00e9." * 100 + "com"):
+            with self.subTest(length=len(name)), self.assertRaises(GeoDataError):
+                dataset.lookup_domain(name)
+
+
+if __name__ == "__main__":
+    unittest.main()

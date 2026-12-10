@@ -43,15 +43,39 @@ python -m scalvs_metatron settings
 without writing the settings file. A process flag wins over the environment.
 
 Datasets are pinned in `data/geo.lock.json` and are not committed. Fetch them
-after you turn geo routing on:
+after you turn geo routing on, then check them:
 
 ```bash
-python scripts/fetch_geo_data.py
+python -m scalvs_metatron fetch
+python -m scalvs_metatron status
 ```
+
+`python scripts/fetch_geo_data.py` does the same as `fetch`. `status` exits 1
+until both datasets are present and match the lockfile.
+
+A checkout stores datasets in `data/geo/`. An installed package uses the pins
+bundled with it and stores datasets in `$XDG_DATA_HOME/scalvs-metatron/geo`
+(default `~/.local/share/scalvs-metatron/geo`). `SCALVS_GEO_DATA_DIR` and
+`SCALVS_GEO_LOCKFILE` override both. When you change the pins, update
+`data/geo.lock.json` and `scalvs_metatron/geo.lock.json` together.
 
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
 and stops without keeping a bad file if either hash differs. See
 `THIRD_PARTY_NOTICES` for attribution.
+
+Annotate or evaluate many records at once with JSON Lines, one object per line
+with optional `ip` and `domain` keys. The datasets load once. A bad line is
+reported on stderr with its line number, the other lines still run, and the
+exit code is 1. `ip` and `domain` must be strings. Each result is written as
+soon as its line is read, so another process can keep the pipe open and send
+records one at a time.
+
+```bash
+python -m scalvs_metatron annotate --input records.jsonl
+cat records.jsonl | python -m scalvs_metatron policy --input -
+```
+
+Run the tests:
 
 ```bash
 python -m unittest discover -s tests -v

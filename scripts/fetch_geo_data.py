@@ -13,9 +13,6 @@ if str(ROOT) not in sys.path:
 from scalvs_metatron.geo_fetch import main
 
 if __name__ == "__main__":
-    raise SystemExit(
-        main(
-            default_lock=ROOT / "data" / "geo.lock.json",
-            default_dest=ROOT / "data" / "geo",
-        )
-    )
+    # main() resolves the same paths the loader reads, including the
+    # SCALVS_GEO_DATA_DIR and SCALVS_GEO_LOCKFILE overrides.
+    raise SystemExit(main())

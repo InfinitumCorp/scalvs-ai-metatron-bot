@@ -9,7 +9,9 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
+from scalvs_metatron import geo_hook
 from scalvs_metatron.geo_fetch import GeoChecksumError
 from scalvs_metatron.geo_hook import annotate, clear_geo_cache, policy_decision
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
@@ -55,6 +57,40 @@ class HookTest(unittest.TestCase):
             policy_decision(record, config_path=self.config, dataset=self.dataset),
             {"route": "default"},
         )
+
+    def test_dataset_parsed_is_the_bytes_that_were_verified(self) -> None:
+        data = Path(self.tmp.name) / "geo"
+        data.mkdir()
+        payloads = {"geoip.dat": sample_geoip(), "geosite.dat": sample_geosite()}
+        for name, payload in payloads.items():
+            (data / name).write_bytes(payload)
+        lock = {
+            "datasets": [
+                {"save_as": name, "sha256": hashlib.sha256(payload).hexdigest()}
+                for name, payload in payloads.items()
+            ]
+        }
+        lockfile = Path(self.tmp.name) / "geo.lock.json"
+        lockfile.write_text("{}", encoding="utf-8")
+        os.environ["SCALVS_GEO_DATA_DIR"] = str(data)
+        os.environ["SCALVS_GEO_LOCKFILE"] = str(lockfile)
+        read_bytes = Path.read_bytes
+        reads: list[str] = []
+
+        def read_then_replace(path: Path) -> bytes:
+            content = read_bytes(path)
+            if path.name in payloads:
+                reads.append(path.name)
+                path.write_bytes(b"swapped after the read")
+            return content
+
+        with (
+            mock.patch.object(geo_hook, "load_lock", return_value=lock),
+            mock.patch.object(Path, "read_bytes", read_then_replace),
+        ):
+            loaded = geo_hook.load_configured_dataset()
+        self.assertEqual(reads, ["geoip.dat", "geosite.dat"])
+        self.assertEqual(loaded.lookup_domain("mail.google.com"), ["google"])
 
     def test_off_does_not_log(self) -> None:
         records = self._capture()

@@ -15,3 +15,6 @@ scalvs-metatron = "scalvs_metatron.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["scalvs_metatron*"]
+
+[tool.setuptools.package-data]
+scalvs_metatron = ["geo.lock.json"]

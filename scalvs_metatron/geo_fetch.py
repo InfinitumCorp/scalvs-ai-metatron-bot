@@ -9,16 +9,19 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
+import http.client
 import json
 import os
 import re
+import ssl
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
 
-from scalvs_metatron.paths import geo_data_dir, geo_lock_path
+from scalvs_metatron.paths import geo_data_dir, geo_lock_path, retry_while_locked
 
 _RELEASE_URL = re.compile(
     r"^https://github\.com/v2fly/(?P<repo>geoip|domain-list-community)"
@@ -38,6 +41,7 @@ _MAX_DATASET_BYTES = 64 * 1024 * 1024
 _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
 _REPLACE_TIMEOUT_SECONDS = 10.0
+_RETRY_DELAYS_SECONDS = (2.0, 5.0)
 
 
 def _transient_replace_error(exc: OSError) -> bool:
@@ -73,12 +77,25 @@ class GeoChecksumError(GeoFetchError):
     """An official sum or a downloaded file did not match the lockfile."""
 
 
+def _is_transient(exc: BaseException | None) -> bool:
+    """True for network failures that another attempt could get past."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    if isinstance(exc, urllib.error.URLError):
+        # A certificate failure will not fix itself, and must stay loud.
+        return not isinstance(exc.reason, ssl.SSLCertVerificationError)
+    return isinstance(exc, (TimeoutError, ConnectionError, http.client.HTTPException))
+
+
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    def read() -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    return retry_while_locked(read)
 
 
 def _safe_url(url: str) -> str:
@@ -99,7 +116,11 @@ def _forbidden_name(value: str) -> str | None:
 def _split_https(url: str):
     from urllib.parse import urlsplit
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        # urlsplit rejects malformed IPv6 brackets; do not echo the raw URL.
+        raise GeoFetchError("refusing a malformed URL") from exc
     if parts.scheme != "https" or not parts.hostname:
         raise GeoFetchError(f"refusing non-https URL {_safe_url(url)}")
     if parts.username or parts.password:
@@ -123,6 +144,9 @@ def validate_entry(entry: dict) -> None:
     missing = [key for key in required if key not in entry]
     if missing:
         raise GeoFetchError(f"lockfile entry is missing {', '.join(missing)}")
+    non_text = [key for key in required if not isinstance(entry[key], str)]
+    if non_text:
+        raise GeoFetchError(f"lockfile entry fields must be strings: {', '.join(non_text)}")
     for key in ("name", "source", "tag", "asset", "url", "sha256_url", "save_as"):
         found = _forbidden_name(str(entry[key]))
         if found:
@@ -154,7 +178,7 @@ def validate_entry(entry: dict) -> None:
 
 def load_lock(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise GeoFetchError(f"geo lockfile not found: {path}") from exc
     except OSError as exc:
@@ -218,24 +242,45 @@ class _GuardRedirect(urllib.request.HTTPRedirectHandler):
 class UrlTransport:
     """HTTPS transport that only follows GitHub release asset hosts."""
 
-    def __init__(self) -> None:
+    _retry_delays: tuple[float, ...] = _RETRY_DELAYS_SECONDS
+
+    def __init__(self, retry_delays: tuple[float, ...] | None = None) -> None:
         self._opener = urllib.request.build_opener(_GuardRedirect)
+        if retry_delays is not None:
+            self._retry_delays = retry_delays
+
+    def _with_retry(self, operation, url: str):
+        for delay in self._retry_delays:
+            try:
+                return operation()
+            except GeoFetchError as exc:
+                if not _is_transient(exc.__cause__):
+                    raise
+                print(
+                    f"retrying {_safe_url(url)} in {delay:g}s after: {exc.__cause__}",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+        return operation()
 
     def read_text(self, url: str) -> str:
-        data = self._read(url, _MAX_SUM_BYTES)
+        data = self._with_retry(lambda: self._read(url, _MAX_SUM_BYTES), url)
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise GeoFetchError(f"sha256sum asset is not UTF-8: {_safe_url(url)}") from exc
 
     def download(self, url: str, dest: Path) -> None:
+        self._with_retry(lambda: self._download_once(url, dest), url)
+
+    def _download_once(self, url: str, dest: Path) -> None:
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             response = self._opener.open(request, timeout=120)
         except GeoFetchError:
             raise
         except Exception as exc:
-            raise GeoFetchError(f"download failed for {_safe_url(url)}") from exc
+            raise GeoFetchError(f"download failed for {_safe_url(url)}: {exc}") from exc
         try:
             with response:
                 validate_redirect(response.geturl())
@@ -269,7 +314,7 @@ class UrlTransport:
         except GeoFetchError:
             raise
         except Exception as exc:
-            raise GeoFetchError(f"download failed for {_safe_url(url)}") from exc
+            raise GeoFetchError(f"download failed for {_safe_url(url)}: {exc}") from exc
         try:
             with response:
                 validate_redirect(response.geturl())
@@ -344,7 +389,8 @@ def fetch_datasets(
                 raise GeoFetchError(
                     f"{save_as} cannot be put in place at {target}: {exc}"
                 ) from exc
-        except Exception:
+        except BaseException:
+            # Includes Ctrl-C, so an interrupted fetch leaves no partial file.
             # Best effort: never let cleanup mask the original error.
             try:
                 partial.unlink(missing_ok=True)
@@ -359,8 +405,6 @@ def fetch_datasets(
 def main(
     argv: list[str] | None = None,
     transport: UrlTransport | None = None,
-    default_lock: Path | None = None,
-    default_dest: Path | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(
         prog="fetch_geo_data",
@@ -369,8 +413,8 @@ def main(
             "data directory. Official .sha256sum assets are checked first."
         ),
     )
-    parser.add_argument("--lock", type=Path, default=default_lock or geo_lock_path())
-    parser.add_argument("--dest", type=Path, default=default_dest or geo_data_dir())
+    parser.add_argument("--lock", type=Path, default=geo_lock_path())
+    parser.add_argument("--dest", type=Path, default=geo_data_dir())
     args = parser.parse_args(argv)
     try:
         fetch_datasets(args.lock, args.dest, transport=transport)

@@ -8,6 +8,7 @@ import socket
 import subprocess
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from scalvs_metatron.geo_fetch import (
     GeoChecksumError,
@@ -71,6 +72,47 @@ def _entry(source: str, tag: str, asset: str, save_as: str, payload: bytes) -> d
 
 def _lock(entries: list[dict]) -> dict:
     return {"datasets": entries}
+
+
+class LockfileRobustnessTest(unittest.TestCase):
+    def test_non_string_field_is_a_domain_error(self) -> None:
+        for key in ("source", "asset", "save_as", "url", "sha256"):
+            entry = _entry("v2fly/geoip", "t", "geoip.dat", "geoip.dat", b"x")
+            entry[key] = ["not", "text"]
+            with self.subTest(key=key), self.assertRaises(GeoFetchError):
+                validate_entry(entry)
+
+    def test_malformed_redirect_url_is_a_domain_error(self) -> None:
+        with self.assertRaises(GeoFetchError):
+            validate_redirect("https://[abc/")
+
+    def test_lockfile_with_utf8_bom_loads(self) -> None:
+        with TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "geo.lock.json"
+            lock.write_bytes(b"\xef\xbb\xbf" + LOCK.read_bytes())
+            self.assertEqual(len(load_lock(lock)["datasets"]), 2)
+
+    def test_interrupted_download_leaves_no_partial_file(self) -> None:
+        class Interrupted(MapTransport):
+            def download(self, url: str, dest: Path) -> None:
+                dest.write_bytes(b"half")
+                raise KeyboardInterrupt
+
+        entries = [
+            _entry("v2fly/geoip", "t", "geoip.dat", "geoip.dat", b"a"),
+            _entry("v2fly/domain-list-community", "t", "dlc.dat", "geosite.dat", b"b"),
+        ]
+        sums = {
+            entry["sha256_url"]: f"{entry['sha256']}  {entry['asset']}\n".encode()
+            for entry in entries
+        }
+        with TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "geo.lock.json"
+            lock.write_text(json.dumps(_lock(entries)), encoding="utf-8")
+            dest = Path(tmp) / "geo"
+            with self.assertRaises(KeyboardInterrupt):
+                fetch_datasets(lock, dest, transport=Interrupted(sums))
+            self.assertEqual(list(dest.iterdir()), [])
 
 
 class LockfileTest(unittest.TestCase):
@@ -508,6 +550,7 @@ class FetchBehaviorTest(unittest.TestCase):
             fetch_module.validate_redirect = lambda url: None
             try:
                 transport = object.__new__(UrlTransport)
+                transport._retry_delays = ()  # retries are covered elsewhere
                 transport._opener = urllib.request.build_opener(
                     _GuardRedirect(),
                     urllib.request.HTTPSHandler(context=cctx),
