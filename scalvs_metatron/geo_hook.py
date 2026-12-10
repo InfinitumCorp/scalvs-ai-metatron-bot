@@ -6,6 +6,7 @@ routing is off, so the default path stays unchanged.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 from collections.abc import Mapping
@@ -61,30 +62,34 @@ def load_configured_dataset() -> GeoDataset:
     lock = load_lock(lock_path)
     expected = {entry["save_as"]: entry["sha256"] for entry in lock["datasets"]}
     data_dir = geo_data_dir()
-    paths = {}
+    payloads = []
     digests = []
     for name in ("geoip.dat", "geosite.dat"):
         path = data_dir / name
         if not path.is_file():
             raise GeoDataError(
-                f"geo dataset {name} is not in {data_dir}. Run scripts/fetch_geo_data.py."
+                f"geo dataset {name} is not in {data_dir}. "
+                "Run: python -m scalvs_metatron fetch"
             )
+        # Hash and parse the same bytes: reading the file a second time could
+        # pick up content that was swapped in after the check.
         try:
-            digest = sha256_file(path)
+            payload = path.read_bytes()
         except OSError as exc:
             raise GeoDataError(f"geo dataset {name} cannot be read: {exc}") from exc
+        digest = hashlib.sha256(payload).hexdigest()
         if digest != expected.get(name):
             raise GeoChecksumError(
                 f"checksum mismatch for {name}: file {digest} does not match "
                 f"lockfile {expected.get(name)}. Refusing to load."
             )
-        paths[name] = path
+        payloads.append(payload)
         digests.append(digest)
     key = (digests[0], digests[1])
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
-    dataset = GeoDataset.from_files(paths["geoip.dat"], paths["geosite.dat"])
+    dataset = GeoDataset.from_bytes(*payloads)
     _CACHE.clear()
     _CACHE[key] = dataset
     if dataset.skipped_rules:
