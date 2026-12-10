@@ -9,11 +9,14 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
+import http.client
 import json
 import os
 import re
+import ssl
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -38,6 +41,7 @@ _MAX_DATASET_BYTES = 64 * 1024 * 1024
 _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
 _REPLACE_TIMEOUT_SECONDS = 10.0
+_RETRY_DELAYS_SECONDS = (2.0, 5.0)
 
 
 def _transient_replace_error(exc: OSError) -> bool:
@@ -71,6 +75,16 @@ class GeoFetchError(RuntimeError):
 
 class GeoChecksumError(GeoFetchError):
     """An official sum or a downloaded file did not match the lockfile."""
+
+
+def _is_transient(exc: BaseException | None) -> bool:
+    """True for network failures that another attempt could get past."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    if isinstance(exc, urllib.error.URLError):
+        # A certificate failure will not fix itself, and must stay loud.
+        return not isinstance(exc.reason, ssl.SSLCertVerificationError)
+    return isinstance(exc, (TimeoutError, ConnectionError, http.client.HTTPException))
 
 
 def sha256_file(path: Path) -> str:
@@ -225,24 +239,45 @@ class _GuardRedirect(urllib.request.HTTPRedirectHandler):
 class UrlTransport:
     """HTTPS transport that only follows GitHub release asset hosts."""
 
-    def __init__(self) -> None:
+    _retry_delays: tuple[float, ...] = _RETRY_DELAYS_SECONDS
+
+    def __init__(self, retry_delays: tuple[float, ...] | None = None) -> None:
         self._opener = urllib.request.build_opener(_GuardRedirect)
+        if retry_delays is not None:
+            self._retry_delays = retry_delays
+
+    def _with_retry(self, operation, url: str):
+        for delay in self._retry_delays:
+            try:
+                return operation()
+            except GeoFetchError as exc:
+                if not _is_transient(exc.__cause__):
+                    raise
+                print(
+                    f"retrying {_safe_url(url)} in {delay:g}s after: {exc.__cause__}",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+        return operation()
 
     def read_text(self, url: str) -> str:
-        data = self._read(url, _MAX_SUM_BYTES)
+        data = self._with_retry(lambda: self._read(url, _MAX_SUM_BYTES), url)
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise GeoFetchError(f"sha256sum asset is not UTF-8: {_safe_url(url)}") from exc
 
     def download(self, url: str, dest: Path) -> None:
+        self._with_retry(lambda: self._download_once(url, dest), url)
+
+    def _download_once(self, url: str, dest: Path) -> None:
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             response = self._opener.open(request, timeout=120)
         except GeoFetchError:
             raise
         except Exception as exc:
-            raise GeoFetchError(f"download failed for {_safe_url(url)}") from exc
+            raise GeoFetchError(f"download failed for {_safe_url(url)}: {exc}") from exc
         try:
             with response:
                 validate_redirect(response.geturl())
@@ -276,7 +311,7 @@ class UrlTransport:
         except GeoFetchError:
             raise
         except Exception as exc:
-            raise GeoFetchError(f"download failed for {_safe_url(url)}") from exc
+            raise GeoFetchError(f"download failed for {_safe_url(url)}: {exc}") from exc
         try:
             with response:
                 validate_redirect(response.geturl())
