@@ -96,5 +96,22 @@ class IndexAgreementTest(unittest.TestCase):
                 GeoDataset.from_bytes(encode_geoip_list([("AA", [(raw, prefix)])]), b"")
 
 
+class DomainLengthTest(unittest.TestCase):
+    def test_longest_dns_name_is_looked_up(self) -> None:
+        name = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 61])
+        self.assertEqual(len(name), 253)
+        dataset = GeoDataset.from_bytes(b"", b"")
+        self.assertEqual(dataset.lookup_domain(name), [])
+        # A trailing root dot does not count against the limit.
+        self.assertEqual(dataset.lookup_domain(name + "."), [])
+
+    def test_oversized_domain_is_rejected(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        # Over the DNS limit, over the pre-IDNA limit, and a long non-ASCII name.
+        for name in ("a" * 254, "a." * 100_000 + "com", "\u00e9." * 100 + "com"):
+            with self.subTest(length=len(name)), self.assertRaises(GeoDataError):
+                dataset.lookup_domain(name)
+
+
 if __name__ == "__main__":
     unittest.main()

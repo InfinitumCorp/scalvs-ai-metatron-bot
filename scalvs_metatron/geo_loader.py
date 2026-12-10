@@ -16,6 +16,12 @@ import re
 from pathlib import Path
 
 _MAX_REGEX_LENGTH = 256
+# DNS caps a name at 253 characters. Suffix matching is quadratic in the
+# number of labels, so one oversized value could stall a whole batch.
+_MAX_DOMAIN_LENGTH = 253
+# Checked before IDNA conversion, which can shorten a name but is itself slow
+# on very large input.
+_MAX_RAW_DOMAIN_LENGTH = 1024
 _V4_MAPPED_PREFIX = b"\x00" * 10 + b"\xff\xff"
 
 
@@ -410,7 +416,11 @@ class _DomainIndex:
         raw = domain.strip().lower().strip(".")
         if not raw:
             return []
+        if len(raw) > _MAX_RAW_DOMAIN_LENGTH:
+            raise GeoDataError("domain is too long")
         ascii_domain = _ascii_domain(raw)
+        if len(ascii_domain) > _MAX_DOMAIN_LENGTH:
+            raise GeoDataError("domain is too long")
         seen: set[int] = set()
 
         def add(index: int) -> None:
