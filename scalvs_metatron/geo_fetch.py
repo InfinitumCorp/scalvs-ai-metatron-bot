@@ -99,7 +99,11 @@ def _forbidden_name(value: str) -> str | None:
 def _split_https(url: str):
     from urllib.parse import urlsplit
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        # urlsplit rejects malformed IPv6 brackets; do not echo the raw URL.
+        raise GeoFetchError("refusing a malformed URL") from exc
     if parts.scheme != "https" or not parts.hostname:
         raise GeoFetchError(f"refusing non-https URL {_safe_url(url)}")
     if parts.username or parts.password:
@@ -123,6 +127,9 @@ def validate_entry(entry: dict) -> None:
     missing = [key for key in required if key not in entry]
     if missing:
         raise GeoFetchError(f"lockfile entry is missing {', '.join(missing)}")
+    non_text = [key for key in required if not isinstance(entry[key], str)]
+    if non_text:
+        raise GeoFetchError(f"lockfile entry fields must be strings: {', '.join(non_text)}")
     for key in ("name", "source", "tag", "asset", "url", "sha256_url", "save_as"):
         found = _forbidden_name(str(entry[key]))
         if found:
@@ -154,7 +161,7 @@ def validate_entry(entry: dict) -> None:
 
 def load_lock(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise GeoFetchError(f"geo lockfile not found: {path}") from exc
     except OSError as exc:
@@ -344,7 +351,8 @@ def fetch_datasets(
                 raise GeoFetchError(
                     f"{save_as} cannot be put in place at {target}: {exc}"
                 ) from exc
-        except Exception:
+        except BaseException:
+            # Includes Ctrl-C, so an interrupted fetch leaves no partial file.
             # Best effort: never let cleanup mask the original error.
             try:
                 partial.unlink(missing_ok=True)
