@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 import os
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
+_LOCKED_READ_TIMEOUT_SECONDS = 2.0
+_T = TypeVar("_T")
+
+
+def retry_while_locked(read: Callable[[], _T]) -> _T:
+    """Run ``read``, retrying briefly on PermissionError.
+
+    On Windows, opening a file fails that way while another process is
+    replacing it, as a concurrent fetch does with a dataset. A file that is
+    still unreadable after the timeout raises as usual.
+    """
+    deadline = time.monotonic() + _LOCKED_READ_TIMEOUT_SECONDS
+    while True:
+        try:
+            return read()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 def source_root() -> Path | None:

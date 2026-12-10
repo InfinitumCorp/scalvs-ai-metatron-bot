@@ -10,6 +10,9 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
+
+from scalvs_metatron import paths
 
 ROOT = Path(__file__).resolve().parents[1]
 _OVERRIDES = (
@@ -92,6 +95,26 @@ class PathsTest(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn("missing.lock.json", done.stderr)
+
+
+class RetryWhileLockedTest(unittest.TestCase):
+    def test_retries_until_the_file_can_be_opened(self) -> None:
+        read = mock.Mock(side_effect=[PermissionError(), PermissionError(), b"ok"])
+        self.assertEqual(paths.retry_while_locked(read), b"ok")
+        self.assertEqual(read.call_count, 3)
+
+    def test_gives_up_on_a_file_that_stays_locked(self) -> None:
+        read = mock.Mock(side_effect=PermissionError("locked"))
+        with mock.patch.object(paths, "_LOCKED_READ_TIMEOUT_SECONDS", 0.1):
+            with self.assertRaises(PermissionError):
+                paths.retry_while_locked(read)
+        self.assertGreater(read.call_count, 1)
+
+    def test_other_errors_are_not_retried(self) -> None:
+        read = mock.Mock(side_effect=FileNotFoundError())
+        with self.assertRaises(FileNotFoundError):
+            paths.retry_while_locked(read)
+        self.assertEqual(read.call_count, 1)
 
 
 if __name__ == "__main__":

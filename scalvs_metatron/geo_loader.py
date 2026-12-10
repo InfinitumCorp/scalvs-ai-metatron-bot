@@ -15,6 +15,8 @@ import ipaddress
 import re
 from pathlib import Path
 
+from scalvs_metatron.paths import retry_while_locked
+
 _MAX_REGEX_LENGTH = 256
 # DNS caps a name at 253 characters. Suffix matching is quadratic in the
 # number of labels, so one oversized value could stall a whole batch.
@@ -475,7 +477,7 @@ class GeoDataset:
     def from_files(cls, geoip_path: Path | str, geosite_path: Path | str) -> GeoDataset:
         def read(path: Path | str) -> bytes:
             try:
-                return Path(path).read_bytes()
+                return retry_while_locked(Path(path).read_bytes)
             except OSError as exc:
                 raise GeoDataError(f"geo dataset {path} cannot be read: {exc}") from exc
 
