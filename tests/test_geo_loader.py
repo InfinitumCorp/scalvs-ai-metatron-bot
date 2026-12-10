@@ -107,6 +107,17 @@ class SyntheticFixtureTest(unittest.TestCase):
         self.assertEqual(dataset.lookup_domain("www.xn--bcher-kva.example"), ["idn"])
         self.assertEqual(dataset.skipped_rules, 1)
 
+    def test_unicode_full_stops_match_like_dots(self) -> None:
+        dataset = GeoDataset.from_bytes(sample_geoip(), sample_geosite())
+        for name in ("google.com", "exact.example", "b\u00fccher.example"):
+            for dot in ("\u3002", "\uff0e", "\uff61"):
+                for variant in (name + dot, dot + name, name.replace(".", dot)):
+                    with self.subTest(variant=ascii(variant)):
+                        self.assertEqual(
+                            dataset.lookup_domain(variant), dataset.lookup_domain(name)
+                        )
+        self.assertEqual(dataset.lookup_domain("exact.example\u3002"), ["exact"])
+
     def test_domain_results_in_file_order(self) -> None:
         """lookup_domain returns categories in file order even when different
         rule types (plain, root, full, regex) match the same domain in a

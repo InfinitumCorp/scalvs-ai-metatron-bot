@@ -23,6 +23,9 @@ _MAX_DOMAIN_LENGTH = 253
 # on very large input.
 _MAX_RAW_DOMAIN_LENGTH = 1024
 _V4_MAPPED_PREFIX = b"\x00" * 10 + b"\xff\xff"
+# IDNA treats these like ".". Left alone, a trailing one survives conversion as
+# a trailing dot and the name no longer matches its full or root-domain rules.
+_IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
 
 
 class GeoDataError(ValueError):
@@ -351,8 +354,12 @@ class _IpIndex:
         return [self.codes[index] for index in sorted(matched)]
 
 
+def _normalize_domain(value: str) -> str:
+    return value.strip().lower().translate(_IDNA_DOTS).strip(".")
+
+
 def _ascii_domain(value: str) -> str:
-    text = value.strip().lower().strip(".")
+    text = _normalize_domain(value)
     # The IDNA codec returns ASCII names unchanged (or fails, which also keeps
     # them unchanged), and it is slow across 100k dataset rules.
     if text.isascii():
@@ -413,7 +420,7 @@ class _DomainIndex:
             bucket.append(index)
 
     def lookup(self, domain: str) -> list[str]:
-        raw = domain.strip().lower().strip(".")
+        raw = _normalize_domain(domain)
         if not raw:
             return []
         if len(raw) > _MAX_RAW_DOMAIN_LENGTH:
