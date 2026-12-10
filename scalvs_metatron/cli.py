@@ -5,13 +5,24 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterable
+from contextlib import nullcontext
+from pathlib import Path
 
-from scalvs_metatron.geo_fetch import GeoFetchError
-from scalvs_metatron.geo_hook import annotate, policy_decision
+from scalvs_metatron import __version__
+from scalvs_metatron.geo_fetch import GeoFetchError, fetch_datasets
+from scalvs_metatron.geo_hook import (
+    annotate,
+    dataset_status,
+    load_configured_dataset,
+    policy_decision,
+)
 from scalvs_metatron.geo_loader import GeoDataError
+from scalvs_metatron.paths import geo_data_dir, geo_lock_path
 from scalvs_metatron.settings import (
     SettingsError,
     describe_geo_routing,
+    is_geo_enabled,
     set_geo_routing,
 )
 
@@ -23,6 +34,10 @@ and logging stay on the default path and do not read geo datasets.
 `--geo-routing` and `--no-geo-routing` apply to the current process only.
 INFINITUM_GEO_ENABLED, when set to on or off, overrides the saved toggle for
 the current process. A process flag wins over the environment.
+
+`fetch` downloads the pinned datasets and `status` checks them. `annotate`
+and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
+line, and print one JSON result per line.
 """.strip()
 
 
@@ -33,6 +48,7 @@ def _parser() -> argparse.ArgumentParser:
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument(
         "--config",
@@ -67,12 +83,30 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_subject(policy)
     _add_process_flag(policy)
+
+    commands.add_parser(
+        "status",
+        parents=[shared],
+        help="Check the toggle and the datasets. Exits 1 if datasets are not ready.",
+    )
+
+    fetch = commands.add_parser(
+        "fetch",
+        help="Download the pinned v2fly datasets and verify their checksums.",
+    )
+    fetch.add_argument("--lock", type=Path, help="Lockfile. Defaults to the pinned one.")
+    fetch.add_argument("--dest", type=Path, help="Directory to write the datasets to.")
     return parser
 
 
 def _add_subject(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ip", help="IP address to annotate when geo routing is on.")
     parser.add_argument("--domain", help="Domain to annotate when geo routing is on.")
+    parser.add_argument(
+        "--input",
+        metavar="FILE",
+        help="Read one JSON object per line from FILE, or from stdin when FILE is -.",
+    )
 
 
 def _add_process_flag(parser: argparse.ArgumentParser) -> None:
@@ -105,15 +139,71 @@ def _emit(payload: dict) -> None:
     print(json.dumps(payload, separators=(",", ":")))
 
 
+def _print_status(config_path: str | None) -> int:
+    toggle = describe_geo_routing(config_path=config_path)
+    status = dataset_status()
+    print(f"geo-routing: {'on' if toggle['effective'] else 'off'} ({toggle['source']})")
+    print(f"lockfile: {status['lockfile']}")
+    print(f"data: {status['data_dir']}")
+    for item in status["datasets"]:
+        print(f"{item['name']}: {item['state']} (tag {item['tag']})")
+    print(f"ready: {'yes' if status['ready'] else 'no'}")
+    return 0 if status["ready"] else 1
+
+
+def _run_batch(lines: Iterable[bytes], args: argparse.Namespace) -> int:
+    """Process JSON Lines. A bad line is reported and the rest still run."""
+    # Resolve the toggle and load the datasets once for the whole batch.
+    enabled = is_geo_enabled(config_path=args.config, flag=args.geo_flag)
+    dataset = load_configured_dataset() if enabled else None
+    handler = annotate if args.command == "annotate" else policy_decision
+    failures = 0
+    for number, raw in enumerate(lines, start=1):
+        try:
+            text = raw.decode("utf-8-sig").strip()
+            if not text:
+                continue
+            record = json.loads(text)
+            if not isinstance(record, dict):
+                raise ValueError("record must be a JSON object")
+            result = handler(record, flag=enabled, dataset=dataset)
+        except (ValueError, RecursionError) as exc:
+            print(f"error: line {number}: {exc}", file=sys.stderr)
+            failures += 1
+            continue
+        _emit(result)
+    return 1 if failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    batch_input = getattr(args, "input", None)
+    if batch_input is not None and (args.ip is not None or args.domain is not None):
+        parser.error("--input cannot be combined with --ip or --domain")
     try:
+        if args.command == "status":
+            return _print_status(args.config)
+        if args.command == "fetch":
+            fetch_datasets(args.lock or geo_lock_path(), args.dest or geo_data_dir())
+            return 0
         if args.command == "settings":
             if args.geo_routing is not None:
                 set_geo_routing(args.geo_routing == "on", args.config)
             _print_toggle(describe_geo_routing(config_path=args.config))
             return 0
+        if batch_input is not None:
+            try:
+                source = (
+                    nullcontext(sys.stdin.buffer)
+                    if batch_input == "-"
+                    else open(batch_input, "rb")
+                )
+                with source as lines:
+                    return _run_batch(lines, args)
+            except OSError as exc:
+                print(f"error: batch input or output failed: {exc}", file=sys.stderr)
+                return 1
         record = {}
         if args.ip is not None:
             record["ip"] = args.ip

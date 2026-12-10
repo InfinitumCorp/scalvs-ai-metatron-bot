@@ -23,6 +23,35 @@ def clear_geo_cache() -> None:
     _CACHE.clear()
 
 
+def dataset_status() -> dict:
+    """Report whether the pinned datasets are on disk and match the lockfile.
+
+    Reads and hashes the files but never parses them or touches the network.
+    Raises GeoFetchError when the lockfile itself cannot be used.
+    """
+    lock_path = geo_lock_path()
+    lock = load_lock(lock_path)
+    data_dir = geo_data_dir()
+    datasets = []
+    for entry in lock["datasets"]:
+        path = data_dir / entry["save_as"]
+        if not path.is_file():
+            state = "missing"
+        else:
+            try:
+                matches = sha256_file(path) == entry["sha256"]
+                state = "ok" if matches else "checksum mismatch"
+            except OSError:
+                state = "unreadable"
+        datasets.append({"name": entry["save_as"], "tag": entry["tag"], "state": state})
+    return {
+        "lockfile": str(lock_path),
+        "data_dir": str(data_dir),
+        "datasets": datasets,
+        "ready": all(item["state"] == "ok" for item in datasets),
+    }
+
+
 def load_configured_dataset() -> GeoDataset:
     """Load the pinned datasets after their checksums match the lockfile."""
     lock_path = geo_lock_path()
