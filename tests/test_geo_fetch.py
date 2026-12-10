@@ -550,6 +550,7 @@ class FetchBehaviorTest(unittest.TestCase):
             fetch_module.validate_redirect = lambda url: None
             try:
                 transport = object.__new__(UrlTransport)
+                transport._retry_delays = ()  # retries are covered elsewhere
                 transport._opener = urllib.request.build_opener(
                     _GuardRedirect(),
                     urllib.request.HTTPSHandler(context=cctx),

@@ -97,6 +97,33 @@ def _parse_cidr(payload: bytes) -> tuple[bytes, int]:
     return ip, prefix
 
 
+def _canonical_cidr(
+    payload: bytes, index: int
+) -> tuple[tuple[bytes, int], int] | None:
+    """Decode the usual CIDR record without the generic field loop.
+
+    A published geoip.dat holds over a million of these, each laid out as
+    ``12 <len> 0a <4|16> <address> 10 <one-byte prefix>``. Anything else
+    returns None and goes through the generic decoder.
+    """
+    if index + 2 > len(payload):
+        return None
+    length = payload[index + 1]
+    if length != 8 and length != 20:
+        return None
+    start = index + 2
+    end = start + length
+    if (
+        end > len(payload)
+        or payload[start] != 0x0A
+        or payload[start + 1] != length - 4
+        or payload[end - 2] != 0x10
+        or payload[end - 1] >= 0x80
+    ):
+        return None
+    return (payload[start + 2 : end - 2], payload[end - 1]), end
+
+
 def _parse_geoip(payload: bytes) -> tuple[str, bool, list[tuple[bytes, int]]]:
     buf = memoryview(payload)
     index = 0
@@ -105,6 +132,12 @@ def _parse_geoip(payload: bytes) -> tuple[str, bool, list[tuple[bytes, int]]]:
     cidrs: list[tuple[bytes, int]] = []
     size = len(buf)
     while index < size:
+        if payload[index] == 0x12:
+            fast = _canonical_cidr(payload, index)
+            if fast is not None:
+                cidr, index = fast
+                cidrs.append(cidr)
+                continue
         key, index = _read_varint(buf, index)
         field_number = key >> 3
         wire_type = key & 7
@@ -213,33 +246,6 @@ def parse_geosite_list(payload: bytes) -> list[tuple[str, list[tuple[int, str]]]
     return entries
 
 
-def _v4_bounds(raw: bytes, prefix: int) -> tuple[int, int]:
-    if len(raw) != 4 or not 0 <= prefix <= 32:
-        raise GeoDataError("invalid IPv4 CIDR")
-    start = int.from_bytes(raw, "big")
-    if prefix == 0:
-        mask = 0
-    else:
-        mask = (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF
-    network = start & mask
-    size = 1 << (32 - prefix)
-    return network, network + size - 1
-
-
-def _v6_bounds(raw: bytes, prefix: int) -> tuple[int, int]:
-    if len(raw) != 16 or not 0 <= prefix <= 128:
-        raise GeoDataError("invalid IPv6 CIDR")
-    start = int.from_bytes(raw, "big")
-    if prefix == 0:
-        mask = 0
-    else:
-        mask = ((1 << 128) - 1) << (128 - prefix)
-        mask &= (1 << 128) - 1
-    network = start & mask
-    size = 1 << (128 - prefix)
-    return network, network + size - 1
-
-
 def _as_v4(raw: bytes, prefix: int) -> tuple[bytes, int] | None:
     """Return an IPv4 CIDR when the address is 4 bytes or a v4-mapped CIDR."""
     if len(raw) == 4:
@@ -249,111 +255,102 @@ def _as_v4(raw: bytes, prefix: int) -> tuple[bytes, int] | None:
     return None
 
 
+# One table per prefix length: {shift: {address >> shift: entry}}. The entry is
+# an int for the common single owner and a tuple when several codes share a CIDR.
+_PrefixTables = dict[int, dict[int, "int | tuple[int, ...]"]]
+
+
+def _insert(tables: _PrefixTables, shift: int, address: int, index: int) -> None:
+    table = tables.get(shift)
+    if table is None:
+        table = tables[shift] = {}
+    # Shifting drops any host bits, so an unmasked network address is fine.
+    key = address >> shift
+    owners = table.setdefault(key, index)
+    if owners == index:
+        return
+    if isinstance(owners, int):
+        table[key] = (owners, index)
+    elif index not in owners:
+        table[key] = (*owners, index)
+
+
+def _match(tables: _PrefixTables, address: int, matched: set[int]) -> None:
+    for shift, table in tables.items():
+        owners = table.get(address >> shift)
+        if owners is None:
+            continue
+        if isinstance(owners, int):
+            matched.add(owners)
+        else:
+            matched.update(owners)
+
+
 class _IpIndex:
-    """First-match-friendly CIDR index. Results are returned in file order."""
+    """CIDR index with a hash probe per prefix length. Results keep file order."""
 
     def __init__(self) -> None:
         self.codes: list[str] = []
-        self._v4_16: dict[int, list[tuple[int, int, int]]] = {}
-        self._v4_8: dict[int, list[tuple[int, int, int]]] = {}
-        self._v4_wide: list[tuple[int, int, int]] = []
-        self._v6_16: dict[int, list[tuple[int, int, int]]] = {}
-        self._v6_wide: list[tuple[int, int, int]] = []
-        self._inverse: list[tuple[int, list[tuple[str, int, int]]]] = []
+        self._v4: _PrefixTables = {}
+        self._v6: _PrefixTables = {}
+        self._inverse: list[tuple[int, _PrefixTables, _PrefixTables]] = []
 
     def add(self, code: str, inverse: bool, cidrs: list[tuple[bytes, int]]) -> None:
         index = len(self.codes)
         self.codes.append(code)
-        parsed: list[tuple[str, int, int]] = []
+        if inverse:
+            # An inverse entry matches what its own CIDRs do not cover.
+            v4: _PrefixTables = {}
+            v6: _PrefixTables = {}
+            self._inverse.append((index, v4, v6))
+        else:
+            v4, v6 = self._v4, self._v6
         for raw, prefix in cidrs:
             mapped = _as_v4(raw, prefix)
             if mapped is not None:
                 address, bits = mapped
-                start, end = _v4_bounds(address, bits)
-                parsed.append(("v4", start, end))
-                if not inverse:
-                    self._store_v4(start, end, bits, index)
+                if not 0 <= bits <= 32:
+                    raise GeoDataError("invalid IPv4 CIDR")
+                _insert(v4, 32 - bits, int.from_bytes(address, "big"), index)
                 continue
-            start, end = _v6_bounds(raw, prefix)
-            parsed.append(("v6", start, end))
-            if not inverse:
-                self._store_v6(start, end, prefix, index)
-        if inverse:
-            self._inverse.append((index, parsed))
-
-    def _store_v4(self, start: int, end: int, prefix: int, index: int) -> None:
-        item = (start, end, index)
-        if prefix >= 16:
-            self._v4_16.setdefault(start >> 16, []).append(item)
-        elif prefix >= 8:
-            self._v4_8.setdefault(start >> 24, []).append(item)
-        else:
-            self._v4_wide.append(item)
-
-    def _store_v6(self, start: int, end: int, prefix: int, index: int) -> None:
-        item = (start, end, index)
-        if prefix >= 16:
-            self._v6_16.setdefault(start >> 112, []).append(item)
-        else:
-            self._v6_wide.append(item)
+            if len(raw) != 16 or not 0 <= prefix <= 128:
+                raise GeoDataError("invalid IPv6 CIDR")
+            _insert(v6, 128 - prefix, int.from_bytes(raw, "big"), index)
 
     def lookup(self, ip_text: str) -> list[str]:
         try:
             address = ipaddress.ip_address(ip_text.strip())
         except ValueError as exc:
             raise GeoDataError(f"invalid IP address: {ip_text!r}") from exc
-        matched: set[int] = set()
+        # An IPv4-mapped IPv6 address is looked up as both families.
         if isinstance(address, ipaddress.IPv4Address):
-            self._collect_v4(int(address), matched)
+            v4_value, v6_value = int(address), None
         else:
             mapped = address.ipv4_mapped
-            if mapped is not None:
-                self._collect_v4(int(mapped), matched)
-            self._collect_v6(int(address), matched)
-        self._collect_inverse(address, matched)
+            v4_value = None if mapped is None else int(mapped)
+            v6_value = int(address)
+        matched: set[int] = set()
+        if v4_value is not None:
+            _match(self._v4, v4_value, matched)
+        if v6_value is not None:
+            _match(self._v6, v6_value, matched)
+        for index, v4, v6 in self._inverse:
+            covered: set[int] = set()
+            if v4_value is not None:
+                _match(v4, v4_value, covered)
+            if v6_value is not None:
+                _match(v6, v6_value, covered)
+            if not covered:
+                matched.add(index)
         return [self.codes[index] for index in sorted(matched)]
-
-    def _collect_v4(self, ip_int: int, matched: set[int]) -> None:
-        candidates: list[tuple[int, int, int]] = []
-        candidates.extend(self._v4_16.get(ip_int >> 16, ()))
-        candidates.extend(self._v4_8.get(ip_int >> 24, ()))
-        candidates.extend(self._v4_wide)
-        for start, end, index in candidates:
-            if start <= ip_int <= end:
-                matched.add(index)
-
-    def _collect_v6(self, ip_int: int, matched: set[int]) -> None:
-        candidates = self._v6_16.get(ip_int >> 112, ())
-        for start, end, index in candidates:
-            if start <= ip_int <= end:
-                matched.add(index)
-        for start, end, index in self._v6_wide:
-            if start <= ip_int <= end:
-                matched.add(index)
-
-    def _collect_inverse(self, address, matched: set[int]) -> None:
-        for index, cidrs in self._inverse:
-            hit = False
-            for family, start, end in cidrs:
-                if family == "v4" and isinstance(address, ipaddress.IPv4Address):
-                    ip_int = int(address)
-                elif family == "v4" and getattr(address, "ipv4_mapped", None) is not None:
-                    ip_int = int(address.ipv4_mapped)
-                elif family == "v6" and isinstance(address, ipaddress.IPv6Address):
-                    ip_int = int(address)
-                else:
-                    continue
-                if start <= ip_int <= end:
-                    hit = True
-                    break
-            if not hit:
-                matched.add(index)
 
 
 def _ascii_domain(value: str) -> str:
     text = value.strip().lower().strip(".")
-    if not text:
-        return ""
+    # The IDNA codec returns ASCII names unchanged (or fails, which also keeps
+    # them unchanged), and it is slow across 100k dataset rules.
+    if text.isascii():
+        return text
     try:
         return text.encode("idna").decode("ascii")
     except UnicodeError:

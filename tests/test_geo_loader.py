@@ -143,14 +143,14 @@ class SyntheticFixtureTest(unittest.TestCase):
         self.assertEqual(loaded.site_entry_count, 6)
 
     def test_cross_bucket_and_v4_mapped_inverse(self) -> None:
-        """Prefixes that land in each index bucket and a v4-mapped-only inverse
-        rule stay correct. This pins the `_v4_16` / `_v4_8` / wide-bucket split
+        """Several prefix lengths and a v4-mapped-only inverse
+        rule stay correct. This pins the narrow, medium, and wide prefix lookups
         and the cross-family inverse behavior that the committed fixtures omit.
         """
         payload = encode_geoip_list(
             [
-                ("US216", [(bytes([192, 168, 0, 0]), 17)]),  # lands in _v4_16
-                ("SW11", [(bytes([10, 0, 0, 0]), 9)]),  # lands in _v4_8
+                ("US216", [(bytes([192, 168, 0, 0]), 17)]),
+                ("SW11", [(bytes([10, 0, 0, 0]), 9)]),
                 ("EXACT", [(bytes([198, 51, 100, 0]), 32), (bytes([203, 0, 113, 0]), 24)]),
                 (
                     "NOPE",
@@ -173,31 +173,31 @@ class SyntheticFixtureTest(unittest.TestCase):
         self.assertEqual(dataset.lookup_ip("200.0.0.5"), ["NOPE"])
 
     def test_bucket_boundary_prefixes(self) -> None:
-        """Prefixes at the bucket boundaries (16 vs 15, 8 vs 7 for IPv4 and
-        16 for IPv6) are placed in the right bucket yet still match their
-        whole network, including the first and last address.
+        """Neighboring prefix lengths (16 vs 15, 8 vs 7 for IPv4, 112 vs 111
+        for IPv6) match their whole network, including the first and last
+        address.
         """
         payload = encode_geoip_list(
             [
-                ("P16", [(bytes([100, 64, 0, 0]), 16)]),  # _v4_16 boundary
-                ("P15", [(bytes([100, 66, 0, 0]), 15)]),  # _v4_8 (prefix < 16)
-                ("P8", [(bytes([198, 18, 0, 0]), 8)]),  # _v4_8 boundary
-                ("P7", [(bytes([203, 0, 0, 0]), 7)]),  # _v4_wide (prefix < 8)
+                ("P16", [(bytes([100, 64, 0, 0]), 16)]),
+                ("P15", [(bytes([100, 66, 0, 0]), 15)]),
+                ("P8", [(bytes([198, 18, 0, 0]), 8)]),
+                ("P7", [(bytes([203, 0, 0, 0]), 7)]),
                 (
                     "S16",
                     [(bytes.fromhex("20010db8" + "00" * 12), 112)],
-                ),  # _v6_16 lower boundary
+                ),
                 (
                     "S15",
                     [(bytes.fromhex("20010db9" + "00" * 12), 111)],
-                ),  # _v6_wide (prefix < 16)
+                ),
             ]
         )
         dataset = GeoDataset.from_bytes(payload, b"")
-        # /16 lands in the /16 bucket keyed on bits 0..15
+        # /16 covers exactly one second octet.
         self.assertEqual(dataset.lookup_ip("100.64.255.254"), ["P16"])
         self.assertEqual(dataset.lookup_ip("100.65.0.1"), [])
-        # /15 spans two /16 buckets: both halves must match via _v4_8
+        # /15 covers two second octets: both halves must match.
         self.assertEqual(dataset.lookup_ip("100.66.77.88"), ["P15"])
         self.assertEqual(dataset.lookup_ip("100.67.255.255"), ["P15"])
         self.assertEqual(dataset.lookup_ip("100.68.0.0"), [])
