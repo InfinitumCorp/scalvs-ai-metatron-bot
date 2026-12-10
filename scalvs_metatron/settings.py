@@ -25,6 +25,10 @@ class SettingsError(ValueError):
     """The settings file or INFINITUM_GEO_ENABLED cannot be used."""
 
 
+class _LockUnavailable(SettingsError):
+    """The sidecar lock file cannot be opened, e.g. a read-only directory."""
+
+
 def env_geo_override() -> bool | None:
     """Return the process override, or None when the variable is unset.
 
@@ -67,7 +71,7 @@ def _settings_lock(target: Path):
         try:
             handle = open(lock_path, "a+b")
         except OSError as exc:
-            raise SettingsError(f"settings file cannot be written: {target}") from exc
+            raise _LockUnavailable(f"settings file cannot be written: {target}") from exc
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
         while True:
             try:
@@ -125,7 +129,8 @@ def _read_settings_unlocked(target: Path) -> dict:
     if not target.is_file():
         return {}
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
+        # utf-8-sig: Windows editors and PowerShell often prepend a BOM.
+        data = json.loads(target.read_text(encoding="utf-8-sig"))
     except OSError as exc:
         raise SettingsError(f"settings file cannot be read: {target}") from exc
     except UnicodeDecodeError as exc:
@@ -141,14 +146,21 @@ def read_settings(path: Path | str | None = None) -> dict:
     """Return the raw settings object. Missing file yields an empty object.
 
     Reading holds the same cross-process lock as writing so a reader never
-    observes the moment the writer swaps the file into place.
+    observes the moment the writer swaps the file into place. When the lock
+    file cannot be opened at all (read-only config directory), the settings
+    are read without it rather than refused.
     """
     target = settings_path(path)
+    if target.is_dir():
+        raise SettingsError(f"settings path is a directory, not a file: {target}")
     if not target.is_file():
         return {}
-    with _settings_lock(target):
-        # The file can disappear (or appear) while we wait for the lock;
-        # the unlocked helper treats a vanished file as empty.
+    try:
+        with _settings_lock(target):
+            # The file can disappear (or appear) while we wait for the lock;
+            # the unlocked helper treats a vanished file as empty.
+            return _read_settings_unlocked(target)
+    except _LockUnavailable:
         return _read_settings_unlocked(target)
 
 

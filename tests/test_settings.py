@@ -167,6 +167,27 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(SettingsError):
             saved_geo_routing(self.config)
 
+    def test_utf8_bom_is_accepted_and_dropped_on_write(self) -> None:
+        self.config.write_bytes(b'\xef\xbb\xbf{"geo_routing": true, "theme": "mono"}')
+        self.assertTrue(saved_geo_routing(self.config))
+        set_geo_routing(False, self.config)
+        self.assertFalse(self.config.read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(read_settings(self.config)["theme"], "mono")
+
+    def test_directory_as_config_is_an_error_not_silently_off(self) -> None:
+        with self.assertRaises(SettingsError) as caught:
+            saved_geo_routing(Path(self.tmp.name))
+        self.assertIn("directory", str(caught.exception))
+
+    def test_read_works_when_the_lock_file_cannot_be_opened(self) -> None:
+        self.config.write_text('{"geo_routing": true}', encoding="utf-8")
+        # A directory in the lock file's place makes open() fail on every
+        # platform, like a read-only config directory does.
+        self.config.with_name(self.config.name + ".lock").mkdir()
+        self.assertTrue(saved_geo_routing(self.config))
+        with self.assertRaises(SettingsError):
+            set_geo_routing(False, self.config)
+
     def test_invalid_utf8_settings_file(self) -> None:
         self.config.write_bytes(b'\xff\xfe{"geo_routing": true}')
         with self.assertRaises(SettingsError) as caught:
