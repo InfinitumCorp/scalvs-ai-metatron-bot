@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import unicodedata
 from pathlib import Path
 
 from scalvs_metatron.paths import retry_while_locked
@@ -31,6 +32,24 @@ _IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
 # No hostname contains these. A URL, host:port, or e-mail address would match
 # nothing, which reads the same as a clean domain.
 _NOT_IN_HOSTNAME = re.compile(r"[\s/\\:@?#]")
+# IDNA 2003 (Python's "idna" codec) maps these away: "fa\u00df.de" becomes
+# "fass.de", a different registered name. Browsers follow IDNA 2008 / UTS 46
+# non-transitional processing and keep them, giving "xn--fa-hia.de".
+_IDNA_DEVIATIONS = frozenset("\u00df\u03c2\u200c\u200d")
+_DEVIATION_SPLIT = re.compile("([\u00df\u03c2\u200c\u200d])")
+# The codec runs on Unicode 3.2, so it leaves later compatibility characters
+# (squared CJK, modifier letters) unmapped, and its nameprep lowercases
+# Cherokee where UTS 46 folds it to uppercase. Labels are therefore mapped
+# first with the current Unicode database. UTS 46 also drops these, which
+# neither NFKC nor case folding removes.
+_IDNA_IGNORED = dict.fromkeys(
+    [
+        0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x180F, 0x3164, 0xFFA0,
+        *range(0x2061, 0x2065), *range(0x206A, 0x2070),
+        *range(0x1BCA0, 0x1BCA4), *range(0x1D173, 0x1D17B),
+    ]
+)
+_MAX_LABEL_LENGTH = 63
 
 
 class GeoDataError(ValueError):
@@ -334,8 +353,14 @@ class _IpIndex:
     def lookup(self, ip_text: str) -> list[str]:
         try:
             address = ipaddress.ip_address(ip_text.strip())
-        except ValueError as exc:
-            raise GeoDataError(f"invalid IP address: {ip_text!r}") from exc
+        except ValueError:
+            # The value is not echoed, as for domains: a URL given by mistake
+            # can carry a password or token. ipaddress's own message repeats
+            # it too, so it is not chained.
+            raise GeoDataError(
+                "invalid IP address: give a bare address without a scheme, "
+                "port, brackets, or prefix length"
+            ) from None
         # An IPv4-mapped IPv6 address is looked up as both families.
         if isinstance(address, ipaddress.IPv4Address):
             v4_value, v6_value = int(address), None
@@ -359,8 +384,14 @@ class _IpIndex:
         return [self.codes[index] for index in sorted(matched)]
 
 
+def _lower(value: str) -> str:
+    # str.lower() turns a word-final capital sigma into final sigma (U+03C2),
+    # a deviation character kept as is. UTS 46 always maps it to U+03C3.
+    return value.replace("\u03a3", "\u03c3").lower()
+
+
 def _normalize_domain(value: str) -> str:
-    return value.strip().lower().translate(_IDNA_DOTS).strip(".")
+    return _lower(value.strip()).translate(_IDNA_DOTS).strip(".")
 
 
 def _ascii_domain(value: str) -> str:
@@ -370,9 +401,37 @@ def _ascii_domain(value: str) -> str:
     if text.isascii():
         return text
     try:
-        return text.encode("idna").decode("ascii")
+        return ".".join(_ascii_label(label) for label in text.split("."))
     except UnicodeError:
         return text
+
+
+def _uts46_map(label: str) -> str:
+    """Map a label as UTS 46 does, keeping the deviation characters."""
+    parts = _DEVIATION_SPLIT.split(label.translate(_IDNA_IGNORED))
+    for i in range(0, len(parts), 2):
+        folded = unicodedata.normalize("NFKC", parts[i]).casefold()
+        parts[i] = unicodedata.normalize("NFKC", folded)
+    return unicodedata.normalize("NFC", "".join(parts))
+
+
+def _ascii_label(label: str) -> str:
+    if label.isascii():
+        return label
+    mapped = _uts46_map(_lower(label))
+    if not mapped or "." in mapped:
+        # An empty label, or one that split in two, is not the name given.
+        raise UnicodeError("label maps to an invalid label")
+    if mapped.isascii():
+        return mapped
+    if _IDNA_DEVIATIONS.isdisjoint(mapped) and mapped.lower() == mapped:
+        return mapped.encode("idna").decode("ascii")
+    # Encode the label as IDNA 2008 does: the codec would map a deviation
+    # character away or lowercase a character UTS 46 keeps in uppercase.
+    encoded = "xn--" + mapped.encode("punycode").decode("ascii")
+    if len(encoded) > _MAX_LABEL_LENGTH:
+        raise UnicodeError("label too long")
+    return encoded
 
 
 def _ascii_keyword(value: str) -> str:
@@ -381,7 +440,7 @@ def _ascii_keyword(value: str) -> str:
     The dots anchor the match at a label boundary: without them ".ads." would
     also match "downloads.com". A keyword made only of dots is dropped.
     """
-    text = value.strip().lower().translate(_IDNA_DOTS)
+    text = _lower(value.strip()).translate(_IDNA_DOTS)
     core = text.strip(".")
     if not core:
         return ""

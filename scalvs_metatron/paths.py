@@ -48,14 +48,26 @@ def source_root() -> Path | None:
     return None
 
 
+def _xdg_base(variable: str, default: Path) -> Path:
+    """Return an XDG base directory, ignoring a relative value.
+
+    The XDG Base Directory spec says a relative path in these variables is
+    invalid and must be ignored; using it would tie the settings or dataset
+    location to whatever directory the command happens to run from.
+    """
+    value = os.environ.get(variable)
+    if value and os.path.isabs(value):
+        return Path(value)
+    return default
+
+
 def settings_path(explicit: Path | str | None = None) -> Path:
     if explicit:
         return Path(explicit)
     override = os.environ.get("SCALVS_METATRON_CONFIG")
     if override:
         return Path(override)
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".config"
+    base = _xdg_base("XDG_CONFIG_HOME", Path.home() / ".config")
     return base / "scalvs-metatron" / "settings.json"
 
 
@@ -68,8 +80,7 @@ def geo_data_dir(explicit: Path | str | None = None) -> Path:
     root = source_root()
     if root is not None:
         return root / "data" / "geo"
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    base = _xdg_base("XDG_DATA_HOME", Path.home() / ".local" / "share")
     return base / "scalvs-metatron" / "geo"
 
 

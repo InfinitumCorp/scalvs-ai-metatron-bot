@@ -62,6 +62,16 @@ class HandBuiltProtobufTest(unittest.TestCase):
         with self.assertRaises(GeoDataError):
             dataset.lookup_ip("not-an-ip")
 
+    def test_invalid_ip_error_does_not_echo_value(self) -> None:
+        # A URL put in the ip field by mistake can carry credentials; the
+        # error (and its chained cause) must not repeat it.
+        dataset = GeoDataset.from_bytes(US_GEOIP, b"")
+        with self.assertRaises(GeoDataError) as caught:
+            dataset.lookup_ip("https://user:hunter2@192.0.2.1/")
+        self.assertNotIn("hunter2", str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)
+
     def test_from_files_wraps_os_errors(self) -> None:
         """A dataset path that cannot be read (directory, deleted between the
         checksum and load steps) surfaces as GeoDataError, matching what the
@@ -122,6 +132,65 @@ class SyntheticFixtureTest(unittest.TestCase):
                             dataset.lookup_domain(variant), dataset.lookup_domain(name)
                         )
         self.assertEqual(dataset.lookup_domain("exact.example\u3002"), ["exact"])
+
+    def test_idna_deviation_characters_are_kept(self) -> None:
+        # IDNA 2003 would map "fa\u00df.de" to "fass.de", another domain.
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {"code": "fass", "domains": [{"domain_type": 2, "value": "fass.de"}]},
+                    {"code": "sharp", "domains": [{"domain_type": 2, "value": "xn--fa-hia.de"}]},
+                    {"code": "greek", "domains": [{"domain_type": 3, "value": "\u03b5\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03cc\u03c2.gr"}]},
+                ]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("www.fa\u00df.de"), ["sharp"])
+        self.assertEqual(dataset.lookup_domain("FA\u1e9e.de"), ["sharp"])
+        self.assertEqual(dataset.lookup_domain("\uff26\uff21\u00df.de"), ["sharp"])
+        self.assertEqual(dataset.lookup_domain("fass.de"), ["fass"])
+        self.assertEqual(dataset.lookup_domain("xn--qxaegecap6byf.gr"), ["greek"])
+        self.assertEqual(dataset.lookup_domain("www.b\u00fccher.de"), [])
+
+    def test_capital_sigma_maps_to_plain_sigma(self) -> None:
+        # str.lower() gives a word-final capital sigma the final form, a
+        # different IDNA 2008 label; UTS 46 maps it to plain sigma.
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {"code": "plain", "domains": [{"domain_type": 2, "value": "\u03c3\u03b1\u03c3"}]},
+                    {"code": "final", "domains": [{"domain_type": 2, "value": "\u03c3\u03b1\u03c2"}]},
+                    {"code": "rule", "domains": [{"domain_type": 3, "value": "\u03a3\u03a3-1.gr"}]},
+                ]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("example.\u03a3\u0391\u03a3"), ["plain"])
+        self.assertEqual(dataset.lookup_domain("example.\u03c3\u03b1\u03c2"), ["final"])
+        self.assertEqual(dataset.lookup_domain("\u03c3\u03c3-1.gr"), ["rule"])
+
+    def test_labels_map_with_current_unicode(self) -> None:
+        # Python's IDNA codec runs on Unicode 3.2: it leaves later
+        # compatibility characters unmapped, lowercases Cherokee where UTS 46
+        # folds it to uppercase, and keeps characters UTS 46 ignores.
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {"code": "cherokee", "domains": [{"domain_type": 2, "value": "xn--58dc.com"}]},
+                    {"code": "squared", "domains": [{"domain_type": 3, "value": "xn--kpu.jp"}]},
+                    {"code": "plain", "domains": [{"domain_type": 3, "value": "ab.com"}]},
+                    {"code": "root", "domains": [{"domain_type": 2, "value": "com"}]},
+                ]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("\u13a0\u13a1.com"), ["cherokee", "root"])
+        self.assertEqual(dataset.lookup_domain("\uab70\uab71.com"), ["cherokee", "root"])
+        self.assertEqual(dataset.lookup_domain("\U0001f210.jp"), ["squared"])
+        self.assertEqual(dataset.lookup_domain("a\u3164b.com"), ["plain", "root"])
+        self.assertEqual(dataset.lookup_domain("a\u2062b.com"), ["plain", "root"])
+        # A label made only of ignored characters is not dropped from the name.
+        self.assertEqual(dataset.lookup_domain("\u3164.ab.com"), ["root"])
 
     def test_keyword_rules_keep_their_dots(self) -> None:
         dataset = GeoDataset.from_bytes(
