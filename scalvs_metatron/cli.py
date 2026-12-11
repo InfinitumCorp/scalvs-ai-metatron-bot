@@ -132,10 +132,10 @@ def _add_process_flag(parser: argparse.ArgumentParser) -> None:
 
 
 def _print_toggle(state: dict) -> None:
-    print(f"geo-routing: {'on' if state['geo_routing'] else 'off'}")
-    print(f"effective: {'on' if state['effective'] else 'off'}")
-    print(f"source: {state['source']}")
-    print(f"config: {state['config']}")
+    _emit(f"geo-routing: {'on' if state['geo_routing'] else 'off'}")
+    _emit(f"effective: {'on' if state['effective'] else 'off'}")
+    _emit(f"source: {state['source']}")
+    _emit(f"config: {state['config']}")
 
 
 class _OutputClosed(Exception):
@@ -193,12 +193,12 @@ def _reject_constant(name: str):
 def _print_status(config_path: str | None) -> int:
     toggle = describe_geo_routing(config_path=config_path)
     status = dataset_status()
-    print(f"geo-routing: {'on' if toggle['effective'] else 'off'} ({toggle['source']})")
-    print(f"lockfile: {status['lockfile']}")
-    print(f"data: {status['data_dir']}")
+    _emit(f"geo-routing: {'on' if toggle['effective'] else 'off'} ({toggle['source']})")
+    _emit(f"lockfile: {status['lockfile']}")
+    _emit(f"data: {status['data_dir']}")
     for item in status["datasets"]:
-        print(f"{item['name']}: {item['state']} (tag {item['tag']})")
-    print(f"ready: {'yes' if status['ready'] else 'no'}")
+        _emit(f"{item['name']}: {item['state']} (tag {item['tag']})")
+    _emit(f"ready: {'yes' if status['ready'] else 'no'}")
     return 0 if status["ready"] else 1
 
 
