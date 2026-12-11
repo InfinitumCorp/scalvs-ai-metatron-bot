@@ -353,8 +353,14 @@ class _IpIndex:
     def lookup(self, ip_text: str) -> list[str]:
         try:
             address = ipaddress.ip_address(ip_text.strip())
-        except ValueError as exc:
-            raise GeoDataError(f"invalid IP address: {ip_text!r}") from exc
+        except ValueError:
+            # The value is not echoed, as for domains: a URL given by mistake
+            # can carry a password or token. ipaddress's own message repeats
+            # it too, so it is not chained.
+            raise GeoDataError(
+                "invalid IP address: give a bare address without a scheme, "
+                "port, brackets, or prefix length"
+            ) from None
         # An IPv4-mapped IPv6 address is looked up as both families.
         if isinstance(address, ipaddress.IPv4Address):
             v4_value, v6_value = int(address), None

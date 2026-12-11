@@ -62,6 +62,16 @@ class HandBuiltProtobufTest(unittest.TestCase):
         with self.assertRaises(GeoDataError):
             dataset.lookup_ip("not-an-ip")
 
+    def test_invalid_ip_error_does_not_echo_value(self) -> None:
+        # A URL put in the ip field by mistake can carry credentials; the
+        # error (and its chained cause) must not repeat it.
+        dataset = GeoDataset.from_bytes(US_GEOIP, b"")
+        with self.assertRaises(GeoDataError) as caught:
+            dataset.lookup_ip("https://user:hunter2@192.0.2.1/")
+        self.assertNotIn("hunter2", str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)
+
     def test_from_files_wraps_os_errors(self) -> None:
         """A dataset path that cannot be read (directory, deleted between the
         checksum and load steps) surfaces as GeoDataError, matching what the
