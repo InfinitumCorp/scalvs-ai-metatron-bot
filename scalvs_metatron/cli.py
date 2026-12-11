@@ -168,6 +168,17 @@ def _discard_stdout() -> None:
         pass
 
 
+def _escape_unprintable_output() -> None:
+    """Escape characters stdout cannot encode instead of crashing on them.
+
+    A redirected stream or a legacy console code page cannot represent every
+    file name, and `settings` and `status` print paths.
+    """
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="backslashreplace")
+
+
 def _finite_float(text: str) -> float:
     value = float(text)
     if not math.isfinite(value):
@@ -227,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     batch_input = getattr(args, "input", None)
     if batch_input is not None and (args.ip is not None or args.domain is not None):
         parser.error("--input cannot be combined with --ip or --domain")
+    _escape_unprintable_output()
     try:
         if args.command == "status":
             return _print_status(args.config)

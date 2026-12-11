@@ -7,7 +7,7 @@ import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from io import BytesIO, StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -49,6 +49,16 @@ class CliTest(unittest.TestCase):
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+    def test_path_outside_the_output_encoding_is_escaped(self) -> None:
+        config = str(Path(self.tmp.name) / "\u914d\u7f6e.json")
+        buffer = BytesIO()
+        stdout = TextIOWrapper(buffer, encoding="ascii")
+        with redirect_stdout(stdout):
+            code = main(["settings", "--config", config])
+        stdout.flush()
+        self.assertEqual(code, 0)
+        self.assertIn(b"\\u914d\\u7f6e.json", buffer.getvalue())
 
     def test_settings_default_and_persist(self) -> None:
         code, out, err = run(["settings", "--config", self.config])
