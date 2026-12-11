@@ -27,6 +27,27 @@ def fixture_dataset() -> GeoDataset:
     return GeoDataset.from_files(FIXTURES / "geoip.dat", FIXTURES / "geosite.dat")
 
 
+class DeepRecordTest(unittest.TestCase):
+    def test_record_too_deep_to_write_does_not_stop_the_batch(self) -> None:
+        # Depths around 10000 parse but cannot be serialized on CPython 3.14.
+        deep = "".join(
+            '{"a":' * depth + "1" + "}" * depth + "\n" for depth in (10_000, 200_000)
+        )
+        result = subprocess.run(
+            [
+                sys.executable, "-m", "scalvs_metatron", "annotate",
+                "--no-geo-routing", "--input", "-",
+            ],
+            input=(deep + '{"ok":1}\n').encode(),
+            capture_output=True,
+            env=dict(os.environ, PYTHONPATH=str(ROOT)),
+            timeout=60,
+        )
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertIn(b"error: line 2:", result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], b'{"ok":1}')
+
+
 class PipeTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = TemporaryDirectory()
