@@ -224,7 +224,13 @@ def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
     with _settings_lock(target):
         data = _read_settings_unlocked(target)
         data["geo_routing"] = enabled
-        payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        try:
+            payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        except RecursionError as exc:
+            # Nesting can be shallow enough to parse but too deep to write.
+            raise SettingsError(
+                f"settings file is nested too deeply to rewrite: {target}"
+            ) from exc
         # A per-writer temporary name keeps two writers from staging to the
         # same file; the lock keeps readers out of the replace window.
         temporary = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
