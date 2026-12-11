@@ -188,6 +188,15 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(SettingsError):
             set_geo_routing(False, self.config)
 
+    def test_settings_too_deep_to_rewrite_is_an_error_and_left_alone(self) -> None:
+        original = b'{"geo_routing": false}'
+        self.config.write_bytes(original)
+        with mock.patch("json.dumps", side_effect=RecursionError):
+            with self.assertRaises(SettingsError) as caught:
+                set_geo_routing(True, self.config)
+        self.assertIn("nested too deeply", str(caught.exception))
+        self.assertEqual(self.config.read_bytes(), original)
+
     def test_invalid_utf8_settings_file(self) -> None:
         self.config.write_bytes(b'\xff\xfe{"geo_routing": true}')
         with self.assertRaises(SettingsError) as caught:

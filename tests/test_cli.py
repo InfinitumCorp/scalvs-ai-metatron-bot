@@ -42,6 +42,12 @@ class CliTest(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.config = str(Path(self.tmp.name) / "settings.json")
 
+    def test_settings_output_to_closed_pipe_exits_quietly(self) -> None:
+        with mock.patch("builtins.print", side_effect=BrokenPipeError), \
+                mock.patch("scalvs_metatron.cli._discard_stdout"):
+            code = main(["settings", "--config", self.config])
+        self.assertEqual(code, 1)
+
     def tearDown(self) -> None:
         self.tmp.cleanup()
         for name, value in self._saved.items():
