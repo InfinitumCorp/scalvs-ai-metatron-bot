@@ -185,7 +185,8 @@ def load_lock(path: Path) -> dict:
         raise GeoFetchError(f"geo lockfile cannot be read: {path}") from exc
     except UnicodeDecodeError as exc:
         raise GeoFetchError(f"geo lockfile is not valid UTF-8: {path}") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
+        # Also covers oversized integers and very deep nesting.
         raise GeoFetchError(f"geo lockfile is not valid JSON: {path}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("datasets"), list):
         raise GeoFetchError("geo lockfile must contain a datasets list")
