@@ -123,6 +123,25 @@ class SyntheticFixtureTest(unittest.TestCase):
                         )
         self.assertEqual(dataset.lookup_domain("exact.example\u3002"), ["exact"])
 
+    def test_idna_deviation_characters_are_kept(self) -> None:
+        # IDNA 2003 would map "fa\u00df.de" to "fass.de", another domain.
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {"code": "fass", "domains": [{"domain_type": 2, "value": "fass.de"}]},
+                    {"code": "sharp", "domains": [{"domain_type": 2, "value": "xn--fa-hia.de"}]},
+                    {"code": "greek", "domains": [{"domain_type": 3, "value": "\u03b5\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03cc\u03c2.gr"}]},
+                ]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("www.fa\u00df.de"), ["sharp"])
+        self.assertEqual(dataset.lookup_domain("FA\u1e9e.de"), ["sharp"])
+        self.assertEqual(dataset.lookup_domain("\uff26\uff21\u00df.de"), ["sharp"])
+        self.assertEqual(dataset.lookup_domain("fass.de"), ["fass"])
+        self.assertEqual(dataset.lookup_domain("xn--qxaegecap6byf.gr"), ["greek"])
+        self.assertEqual(dataset.lookup_domain("www.b\u00fccher.de"), [])
+
     def test_keyword_rules_keep_their_dots(self) -> None:
         dataset = GeoDataset.from_bytes(
             b"",

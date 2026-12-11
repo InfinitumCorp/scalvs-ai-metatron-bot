@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import unicodedata
 from pathlib import Path
 
 from scalvs_metatron.paths import retry_while_locked
@@ -31,6 +32,11 @@ _IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
 # No hostname contains these. A URL, host:port, or e-mail address would match
 # nothing, which reads the same as a clean domain.
 _NOT_IN_HOSTNAME = re.compile(r"[\s/\\:@?#]")
+# IDNA 2003 (Python's "idna" codec) maps these away: "fa\u00df.de" becomes
+# "fass.de", a different registered name. Browsers follow IDNA 2008 / UTS 46
+# non-transitional processing and keep them, giving "xn--fa-hia.de".
+_IDNA_DEVIATIONS = frozenset("\u00df\u03c2\u200c\u200d")
+_MAX_LABEL_LENGTH = 63
 
 
 class GeoDataError(ValueError):
@@ -370,9 +376,22 @@ def _ascii_domain(value: str) -> str:
     if text.isascii():
         return text
     try:
-        return text.encode("idna").decode("ascii")
+        return ".".join(_ascii_label(label) for label in text.split("."))
     except UnicodeError:
         return text
+
+
+def _ascii_label(label: str) -> str:
+    if label.isascii():
+        return label
+    if _IDNA_DEVIATIONS.isdisjoint(label):
+        return label.encode("idna").decode("ascii")
+    # Keep the deviation characters and encode the label as IDNA 2008 does.
+    mapped = unicodedata.normalize("NFKC", label).lower()
+    encoded = "xn--" + mapped.encode("punycode").decode("ascii")
+    if len(encoded) > _MAX_LABEL_LENGTH:
+        raise UnicodeError("label too long")
+    return encoded
 
 
 def _ascii_keyword(value: str) -> str:
