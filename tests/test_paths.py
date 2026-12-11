@@ -97,6 +97,42 @@ class PathsTest(unittest.TestCase):
         self.assertIn("missing.lock.json", done.stderr)
 
 
+class XdgBaseTest(unittest.TestCase):
+    def test_relative_xdg_directories_are_ignored(self) -> None:
+        home = Path.home()
+        env = {"XDG_CONFIG_HOME": "rel-config", "XDG_DATA_HOME": "rel-data"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+            paths, "source_root", return_value=None
+        ):
+            for key in ("SCALVS_METATRON_CONFIG", "SCALVS_GEO_DATA_DIR"):
+                os.environ.pop(key, None)
+            self.assertEqual(
+                paths.settings_path(),
+                home / ".config" / "scalvs-metatron" / "settings.json",
+            )
+            self.assertEqual(
+                paths.geo_data_dir(),
+                home / ".local" / "share" / "scalvs-metatron" / "geo",
+            )
+
+    def test_absolute_xdg_directories_are_used(self) -> None:
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            env = {"XDG_CONFIG_HOME": str(base / "c"), "XDG_DATA_HOME": str(base / "d")}
+            with mock.patch.dict(os.environ, env), mock.patch.object(
+                paths, "source_root", return_value=None
+            ):
+                for key in ("SCALVS_METATRON_CONFIG", "SCALVS_GEO_DATA_DIR"):
+                    os.environ.pop(key, None)
+                self.assertEqual(
+                    paths.settings_path(),
+                    base / "c" / "scalvs-metatron" / "settings.json",
+                )
+                self.assertEqual(
+                    paths.geo_data_dir(), base / "d" / "scalvs-metatron" / "geo"
+                )
+
+
 class RetryWhileLockedTest(unittest.TestCase):
     def test_retries_until_the_file_can_be_opened(self) -> None:
         read = mock.Mock(side_effect=[PermissionError(), PermissionError(), b"ok"])
