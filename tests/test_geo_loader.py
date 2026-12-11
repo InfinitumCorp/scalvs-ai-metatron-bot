@@ -159,6 +159,29 @@ class SyntheticFixtureTest(unittest.TestCase):
         self.assertEqual(dataset.lookup_domain("example.\u03c3\u03b1\u03c2"), ["final"])
         self.assertEqual(dataset.lookup_domain("\u03c3\u03c3-1.gr"), ["rule"])
 
+    def test_labels_map_with_current_unicode(self) -> None:
+        # Python's IDNA codec runs on Unicode 3.2: it leaves later
+        # compatibility characters unmapped, lowercases Cherokee where UTS 46
+        # folds it to uppercase, and keeps characters UTS 46 ignores.
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {"code": "cherokee", "domains": [{"domain_type": 2, "value": "xn--58dc.com"}]},
+                    {"code": "squared", "domains": [{"domain_type": 3, "value": "xn--kpu.jp"}]},
+                    {"code": "plain", "domains": [{"domain_type": 3, "value": "ab.com"}]},
+                    {"code": "root", "domains": [{"domain_type": 2, "value": "com"}]},
+                ]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("\u13a0\u13a1.com"), ["cherokee", "root"])
+        self.assertEqual(dataset.lookup_domain("\uab70\uab71.com"), ["cherokee", "root"])
+        self.assertEqual(dataset.lookup_domain("\U0001f210.jp"), ["squared"])
+        self.assertEqual(dataset.lookup_domain("a\u3164b.com"), ["plain", "root"])
+        self.assertEqual(dataset.lookup_domain("a\u2062b.com"), ["plain", "root"])
+        # A label made only of ignored characters is not dropped from the name.
+        self.assertEqual(dataset.lookup_domain("\u3164.ab.com"), ["root"])
+
     def test_keyword_rules_keep_their_dots(self) -> None:
         dataset = GeoDataset.from_bytes(
             b"",

@@ -36,6 +36,19 @@ _NOT_IN_HOSTNAME = re.compile(r"[\s/\\:@?#]")
 # "fass.de", a different registered name. Browsers follow IDNA 2008 / UTS 46
 # non-transitional processing and keep them, giving "xn--fa-hia.de".
 _IDNA_DEVIATIONS = frozenset("\u00df\u03c2\u200c\u200d")
+_DEVIATION_SPLIT = re.compile("([\u00df\u03c2\u200c\u200d])")
+# The codec runs on Unicode 3.2, so it leaves later compatibility characters
+# (squared CJK, modifier letters) unmapped, and its nameprep lowercases
+# Cherokee where UTS 46 folds it to uppercase. Labels are therefore mapped
+# first with the current Unicode database. UTS 46 also drops these, which
+# neither NFKC nor case folding removes.
+_IDNA_IGNORED = dict.fromkeys(
+    [
+        0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x180F, 0x3164, 0xFFA0,
+        *range(0x2061, 0x2065), *range(0x206A, 0x2070),
+        *range(0x1BCA0, 0x1BCA4), *range(0x1D173, 0x1D17B),
+    ]
+)
 _MAX_LABEL_LENGTH = 63
 
 
@@ -387,13 +400,28 @@ def _ascii_domain(value: str) -> str:
         return text
 
 
+def _uts46_map(label: str) -> str:
+    """Map a label as UTS 46 does, keeping the deviation characters."""
+    parts = _DEVIATION_SPLIT.split(label.translate(_IDNA_IGNORED))
+    for i in range(0, len(parts), 2):
+        folded = unicodedata.normalize("NFKC", parts[i]).casefold()
+        parts[i] = unicodedata.normalize("NFKC", folded)
+    return unicodedata.normalize("NFC", "".join(parts))
+
+
 def _ascii_label(label: str) -> str:
     if label.isascii():
         return label
-    if _IDNA_DEVIATIONS.isdisjoint(label):
-        return label.encode("idna").decode("ascii")
-    # Keep the deviation characters and encode the label as IDNA 2008 does.
-    mapped = _lower(unicodedata.normalize("NFKC", label))
+    mapped = _uts46_map(_lower(label))
+    if not mapped or "." in mapped:
+        # An empty label, or one that split in two, is not the name given.
+        raise UnicodeError("label maps to an invalid label")
+    if mapped.isascii():
+        return mapped
+    if _IDNA_DEVIATIONS.isdisjoint(mapped) and mapped.lower() == mapped:
+        return mapped.encode("idna").decode("ascii")
+    # Encode the label as IDNA 2008 does: the codec would map a deviation
+    # character away or lowercase a character UTS 46 keeps in uppercase.
     encoded = "xn--" + mapped.encode("punycode").decode("ascii")
     if len(encoded) > _MAX_LABEL_LENGTH:
         raise UnicodeError("label too long")
