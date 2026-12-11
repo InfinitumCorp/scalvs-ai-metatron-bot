@@ -231,19 +231,28 @@ def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
             raise SettingsError(
                 f"settings file is nested too deeply to rewrite: {target}"
             ) from exc
-        # A per-writer temporary name keeps two writers from staging to the
-        # same file; the lock keeps readers out of the replace window.
-        temporary = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        temporary = None
         try:
+            # Replacing a symlink would turn it into a regular file and leave
+            # the file it points at (e.g. in a dotfiles repo) stale.
+            destination = (
+                Path(os.path.realpath(target)) if target.is_symlink() else target
+            )
+            # A per-writer temporary name keeps two writers from staging to the
+            # same file; the lock keeps readers out of the replace window.
+            temporary = destination.with_name(
+                f"{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+            )
             temporary.write_text(payload, encoding="utf-8")
             os.chmod(temporary, 0o600)
-            temporary.replace(target)
-            os.chmod(target, 0o600)
+            temporary.replace(destination)
+            os.chmod(destination, 0o600)
         except OSError as exc:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise SettingsError(f"settings file cannot be written: {target}") from exc
     return target
 
