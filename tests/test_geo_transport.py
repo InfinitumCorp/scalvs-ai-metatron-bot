@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import ssl
 import unittest
@@ -27,6 +28,20 @@ class StallingResponse(FakeResponse):
         if self.tell() == 0:
             return super().read(4)
         raise TimeoutError("The read operation timed out")
+
+
+def _http_response(body: bytes, declared: int) -> http.client.HTTPResponse:
+    """A real stdlib response whose connection closes after ``body``."""
+    wire = f"HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\n\r\n".encode() + body
+
+    class Socket:
+        def makefile(self, mode):
+            return io.BytesIO(wire)
+
+    response = http.client.HTTPResponse(Socket())
+    response.begin()
+    response.geturl = lambda: URL
+    return response
 
 
 class FakeOpener:
@@ -62,6 +77,24 @@ class RetryTest(unittest.TestCase):
             dest = Path(tmp) / "out"
             transport.download(URL, dest)
             self.assertEqual(dest.read_bytes(), b"abcdefgh")
+        self.assertEqual(opener.calls, 2)
+
+    def test_download_cut_short_of_content_length_is_retried(self) -> None:
+        transport, opener = _transport(
+            _http_response(b"abcd", 8), _http_response(b"abcdefgh", 8)
+        )
+        with TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            dest = Path(tmp) / "out"
+            transport.download(URL, dest)
+            self.assertEqual(dest.read_bytes(), b"abcdefgh")
+        self.assertEqual(opener.calls, 2)
+
+    def test_checksum_text_cut_short_of_content_length_is_retried(self) -> None:
+        transport, opener = _transport(
+            _http_response(b"su", 3), _http_response(b"sum", 3)
+        )
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(transport.read_text(URL), "sum")
         self.assertEqual(opener.calls, 2)
 
     def test_server_errors_are_retried_for_checksum_text(self) -> None:

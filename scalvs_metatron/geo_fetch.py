@@ -87,6 +87,19 @@ def _is_transient(exc: BaseException | None) -> bool:
     return isinstance(exc, (TimeoutError, ConnectionError, http.client.HTTPException))
 
 
+def _require_complete(response, url: str) -> None:
+    """Raise if the connection closed before Content-Length bytes arrived.
+
+    ``HTTPResponse.read(n)`` returns an empty result in that case instead of
+    raising, so the cut-off body would look like a checksum mismatch.
+    """
+    remaining = getattr(response, "length", None)
+    if remaining:
+        raise GeoFetchError(
+            f"download interrupted for {_safe_url(url)}: {remaining} bytes missing"
+        ) from http.client.IncompleteRead(b"", remaining)
+
+
 def sha256_file(path: Path) -> str:
     def read() -> str:
         digest = hashlib.sha256()
@@ -297,6 +310,7 @@ class UrlTransport:
                                 f"download exceeded {_MAX_DATASET_BYTES} bytes for {_safe_url(url)}"
                             )
                         handle.write(chunk)
+                _require_complete(response, url)
         except GeoFetchError:
             raise
         except OSError as exc:
@@ -320,6 +334,8 @@ class UrlTransport:
             with response:
                 validate_redirect(response.geturl())
                 data = response.read(limit + 1)
+                if len(data) <= limit:
+                    _require_complete(response, url)
         except GeoFetchError:
             raise
         except Exception as exc:
