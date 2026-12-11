@@ -113,5 +113,32 @@ class DomainLengthTest(unittest.TestCase):
                 dataset.lookup_domain(name)
 
 
+class HostnameShapeTest(unittest.TestCase):
+    def test_urls_and_addresses_are_rejected_without_being_echoed(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        for value in (
+            "https://example.com",
+            "example.com/path",
+            "example.com:443",
+            "user:hunter2@example.com",
+            "example.com?q=1",
+            "example.com#top",
+            "example.com\\path",
+            "example.com other.com",
+            # Fullwidth solidus, which IDNA folds to "/".
+            "example.com\uff0fpath",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(GeoDataError) as caught:
+                    dataset.lookup_domain(value)
+                self.assertNotIn("example.com", str(caught.exception))
+
+    def test_unusual_hostnames_are_still_looked_up(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        for value in ("  Example.COM.\n", "_dmarc.example.com", "b\u00fccher.de", "localhost"):
+            with self.subTest(value=value):
+                self.assertEqual(dataset.lookup_domain(value), [])
+
+
 if __name__ == "__main__":
     unittest.main()

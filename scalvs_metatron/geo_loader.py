@@ -28,6 +28,9 @@ _V4_MAPPED_PREFIX = b"\x00" * 10 + b"\xff\xff"
 # IDNA treats these like ".". Left alone, a trailing one survives conversion as
 # a trailing dot and the name no longer matches its full or root-domain rules.
 _IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
+# No hostname contains these. A URL, host:port, or e-mail address would match
+# nothing, which reads the same as a clean domain.
+_NOT_IN_HOSTNAME = re.compile(r"[\s/\\:@?#]")
 
 
 class GeoDataError(ValueError):
@@ -372,6 +375,19 @@ def _ascii_domain(value: str) -> str:
         return text
 
 
+def _ascii_keyword(value: str) -> str:
+    """Normalize a substring rule, keeping any leading or trailing dots.
+
+    The dots anchor the match at a label boundary: without them ".ads." would
+    also match "downloads.com". A keyword made only of dots is dropped.
+    """
+    text = value.strip().lower().translate(_IDNA_DOTS)
+    core = text.strip(".")
+    if not core:
+        return ""
+    return text.replace(core, _ascii_domain(core), 1)
+
+
 class _DomainIndex:
     def __init__(self) -> None:
         self.codes: list[str] = []
@@ -391,7 +407,8 @@ class _DomainIndex:
             if domain_type == 1:
                 self._add_regex(value, index)
                 continue
-            normalized = _ascii_domain(value)
+            convert = _ascii_keyword if domain_type == 0 else _ascii_domain
+            normalized = convert(value)
             if not normalized:
                 self.skipped_rules += 1
                 continue
@@ -430,6 +447,11 @@ class _DomainIndex:
         ascii_domain = _ascii_domain(raw)
         if len(ascii_domain) > _MAX_DOMAIN_LENGTH:
             raise GeoDataError("domain is too long")
+        if _NOT_IN_HOSTNAME.search(ascii_domain):
+            # The value is not echoed: a URL can carry a password or token.
+            raise GeoDataError(
+                "invalid domain: give a hostname without a scheme, port, or path"
+            )
         seen: set[int] = set()
 
         def add(index: int) -> None:

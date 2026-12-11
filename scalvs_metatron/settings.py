@@ -135,7 +135,8 @@ def _read_settings_unlocked(target: Path) -> dict:
         raise SettingsError(f"settings file cannot be read: {target}") from exc
     except UnicodeDecodeError as exc:
         raise SettingsError(f"settings file is not valid UTF-8: {target}") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
+        # Also covers oversized integers and very deep nesting.
         raise SettingsError(f"settings file is not valid JSON: {target}") from exc
     if not isinstance(data, dict):
         raise SettingsError(f"settings file must be a JSON object: {target}")

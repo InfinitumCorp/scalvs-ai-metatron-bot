@@ -142,11 +142,15 @@ class _OutputClosed(Exception):
     """The reader of stdout went away, e.g. ``... | head -1``."""
 
 
-def _emit(payload: dict) -> None:
+def _encode(payload: dict) -> str:
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def _emit(line: str) -> None:
     # Flush each result: a caller that pipes records in one at a time waits
     # for the answer before it sends the next one.
     try:
-        print(json.dumps(payload, separators=(",", ":")), flush=True)
+        print(line, flush=True)
     except OSError as exc:
         # Windows reports a closed pipe as EINVAL.
         if isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL:
@@ -162,6 +166,17 @@ def _discard_stdout() -> None:
         os.close(devnull)
     except (OSError, ValueError):
         pass
+
+
+def _escape_unprintable_output() -> None:
+    """Escape characters stdout cannot encode instead of crashing on them.
+
+    A redirected stream or a legacy console code page cannot represent every
+    file name, and `settings` and `status` print paths.
+    """
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="backslashreplace")
 
 
 def _finite_float(text: str) -> float:
@@ -206,12 +221,14 @@ def _run_batch(lines: Iterable[bytes], args: argparse.Namespace) -> int:
             )
             if not isinstance(record, dict):
                 raise ValueError("record must be a JSON object")
-            result = handler(record, flag=enabled, dataset=dataset)
+            # Encode here too: a record can be shallow enough to parse and
+            # still too deep to write back out.
+            output = _encode(handler(record, flag=enabled, dataset=dataset))
         except (ValueError, RecursionError) as exc:
             print(f"error: line {number}: {exc}", file=sys.stderr)
             failures += 1
             continue
-        _emit(result)
+        _emit(output)
     return 1 if failures else 0
 
 
@@ -221,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     batch_input = getattr(args, "input", None)
     if batch_input is not None and (args.ip is not None or args.domain is not None):
         parser.error("--input cannot be combined with --ip or --domain")
+    _escape_unprintable_output()
     try:
         if args.command == "status":
             return _print_status(args.config)
@@ -250,21 +268,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.domain is not None:
             record["domain"] = args.domain
         if args.command == "annotate":
-            _emit(
-                annotate(
-                    record,
-                    config_path=args.config,
-                    flag=args.geo_flag,
-                )
+            result = annotate(record, config_path=args.config, flag=args.geo_flag)
+        else:
+            result = policy_decision(
+                record, config_path=args.config, flag=args.geo_flag
             )
-            return 0
-        _emit(
-            policy_decision(
-                record,
-                config_path=args.config,
-                flag=args.geo_flag,
-            )
-        )
+        _emit(_encode(result))
         return 0
     except (SettingsError, GeoDataError, GeoFetchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
