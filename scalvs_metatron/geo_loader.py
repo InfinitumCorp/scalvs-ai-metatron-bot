@@ -372,6 +372,19 @@ def _ascii_domain(value: str) -> str:
         return text
 
 
+def _ascii_keyword(value: str) -> str:
+    """Normalize a substring rule, keeping any leading or trailing dots.
+
+    The dots anchor the match at a label boundary: without them ".ads." would
+    also match "downloads.com". A keyword made only of dots is dropped.
+    """
+    text = value.strip().lower().translate(_IDNA_DOTS)
+    core = text.strip(".")
+    if not core:
+        return ""
+    return text.replace(core, _ascii_domain(core), 1)
+
+
 class _DomainIndex:
     def __init__(self) -> None:
         self.codes: list[str] = []
@@ -391,7 +404,8 @@ class _DomainIndex:
             if domain_type == 1:
                 self._add_regex(value, index)
                 continue
-            normalized = _ascii_domain(value)
+            convert = _ascii_keyword if domain_type == 0 else _ascii_domain
+            normalized = convert(value)
             if not normalized:
                 self.skipped_rules += 1
                 continue

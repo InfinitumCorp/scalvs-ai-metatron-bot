@@ -6,7 +6,12 @@ import unittest
 from pathlib import Path
 
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
-from tests.dat_encode import encode_geoip_list, sample_geoip, sample_geosite
+from tests.dat_encode import (
+    encode_geoip_list,
+    encode_geosite_list,
+    sample_geoip,
+    sample_geosite,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -117,6 +122,25 @@ class SyntheticFixtureTest(unittest.TestCase):
                             dataset.lookup_domain(variant), dataset.lookup_domain(name)
                         )
         self.assertEqual(dataset.lookup_domain("exact.example\u3002"), ["exact"])
+
+    def test_keyword_rules_keep_their_dots(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {"code": "both", "domains": [{"value": ".ads."}]},
+                    {"code": "trail", "domains": [{"value": "google."}]},
+                    {"code": "idn", "domains": [{"value": ".Bücher"}]},
+                    {"code": "dots", "domains": [{"value": "."}]},
+                ]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("x.ads.example.com"), ["both"])
+        self.assertEqual(dataset.lookup_domain("downloads.com"), [])
+        self.assertEqual(dataset.lookup_domain("google.com"), ["trail"])
+        self.assertEqual(dataset.lookup_domain("mygoogle"), [])
+        self.assertEqual(dataset.lookup_domain("www.bücher.example"), ["idn"])
+        self.assertEqual(dataset.skipped_rules, 1)
 
     def test_domain_results_in_file_order(self) -> None:
         """lookup_domain returns categories in file order even when different
