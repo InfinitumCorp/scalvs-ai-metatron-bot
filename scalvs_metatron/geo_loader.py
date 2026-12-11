@@ -28,6 +28,9 @@ _V4_MAPPED_PREFIX = b"\x00" * 10 + b"\xff\xff"
 # IDNA treats these like ".". Left alone, a trailing one survives conversion as
 # a trailing dot and the name no longer matches its full or root-domain rules.
 _IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
+# No hostname contains these. A URL, host:port, or e-mail address would match
+# nothing, which reads the same as a clean domain.
+_NOT_IN_HOSTNAME = re.compile(r"[\s/\\:@?#]")
 
 
 class GeoDataError(ValueError):
@@ -444,6 +447,11 @@ class _DomainIndex:
         ascii_domain = _ascii_domain(raw)
         if len(ascii_domain) > _MAX_DOMAIN_LENGTH:
             raise GeoDataError("domain is too long")
+        if _NOT_IN_HOSTNAME.search(ascii_domain):
+            # The value is not echoed: a URL can carry a password or token.
+            raise GeoDataError(
+                "invalid domain: give a hostname without a scheme, port, or path"
+            )
         seen: set[int] = set()
 
         def add(index: int) -> None:
