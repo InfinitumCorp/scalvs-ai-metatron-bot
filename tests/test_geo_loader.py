@@ -142,6 +142,23 @@ class SyntheticFixtureTest(unittest.TestCase):
         self.assertEqual(dataset.lookup_domain("xn--qxaegecap6byf.gr"), ["greek"])
         self.assertEqual(dataset.lookup_domain("www.b\u00fccher.de"), [])
 
+    def test_capital_sigma_maps_to_plain_sigma(self) -> None:
+        # str.lower() gives a word-final capital sigma the final form, a
+        # different IDNA 2008 label; UTS 46 maps it to plain sigma.
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {"code": "plain", "domains": [{"domain_type": 2, "value": "\u03c3\u03b1\u03c3"}]},
+                    {"code": "final", "domains": [{"domain_type": 2, "value": "\u03c3\u03b1\u03c2"}]},
+                    {"code": "rule", "domains": [{"domain_type": 3, "value": "\u03a3\u03a3-1.gr"}]},
+                ]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("example.\u03a3\u0391\u03a3"), ["plain"])
+        self.assertEqual(dataset.lookup_domain("example.\u03c3\u03b1\u03c2"), ["final"])
+        self.assertEqual(dataset.lookup_domain("\u03c3\u03c3-1.gr"), ["rule"])
+
     def test_keyword_rules_keep_their_dots(self) -> None:
         dataset = GeoDataset.from_bytes(
             b"",

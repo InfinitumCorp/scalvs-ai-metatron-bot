@@ -365,8 +365,14 @@ class _IpIndex:
         return [self.codes[index] for index in sorted(matched)]
 
 
+def _lower(value: str) -> str:
+    # str.lower() turns a word-final capital sigma into final sigma (U+03C2),
+    # a deviation character kept as is. UTS 46 always maps it to U+03C3.
+    return value.replace("\u03a3", "\u03c3").lower()
+
+
 def _normalize_domain(value: str) -> str:
-    return value.strip().lower().translate(_IDNA_DOTS).strip(".")
+    return _lower(value.strip()).translate(_IDNA_DOTS).strip(".")
 
 
 def _ascii_domain(value: str) -> str:
@@ -387,7 +393,7 @@ def _ascii_label(label: str) -> str:
     if _IDNA_DEVIATIONS.isdisjoint(label):
         return label.encode("idna").decode("ascii")
     # Keep the deviation characters and encode the label as IDNA 2008 does.
-    mapped = unicodedata.normalize("NFKC", label).lower()
+    mapped = _lower(unicodedata.normalize("NFKC", label))
     encoded = "xn--" + mapped.encode("punycode").decode("ascii")
     if len(encoded) > _MAX_LABEL_LENGTH:
         raise UnicodeError("label too long")
@@ -400,7 +406,7 @@ def _ascii_keyword(value: str) -> str:
     The dots anchor the match at a label boundary: without them ".ads." would
     also match "downloads.com". A keyword made only of dots is dropped.
     """
-    text = value.strip().lower().translate(_IDNA_DOTS)
+    text = _lower(value.strip()).translate(_IDNA_DOTS)
     core = text.strip(".")
     if not core:
         return ""
