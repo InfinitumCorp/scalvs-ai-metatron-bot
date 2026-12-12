@@ -67,7 +67,8 @@ Annotate or evaluate many records at once with JSON Lines, one object per line
 with optional `ip` and `domain` keys. The datasets load once. A bad line is
 reported on stderr with its line number, the other lines still run, and the
 exit code is 1. `ip` and `domain` must be strings, and `domain` must be a bare
-hostname: a URL or `host:port` is an error, not an empty match. Each result is
+hostname: a URL or `host:port` is an error, not an empty match. A line longer
+than 1 MiB is a bad line too, and is never held in memory whole. Each result is
 written as soon as its line is read, so another process can keep the pipe open
 and send records one at a time.
 
