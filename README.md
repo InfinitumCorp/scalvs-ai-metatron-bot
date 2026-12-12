@@ -59,7 +59,8 @@ bundled with it and stores datasets in `$XDG_DATA_HOME/scalvs-metatron/geo`
 (default `~/.local/share/scalvs-metatron/geo`). `SCALVS_GEO_DATA_DIR` and
 `SCALVS_GEO_LOCKFILE` override both. When you change the pins, update
 `data/geo.lock.json` and `scalvs_metatron/geo.lock.json` together. A
-lockfile over 1 MiB is refused unread.
+lockfile over 1 MiB is refused unread, and a dataset file over 64 MiB (the same
+cap `fetch` applies to downloads) is refused before it is read into memory.
 
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
 and stops without keeping a bad file if either hash differs. See

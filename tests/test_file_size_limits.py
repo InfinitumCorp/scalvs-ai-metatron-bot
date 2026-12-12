@@ -64,3 +64,76 @@ class LockfileSizeLimitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DatasetSizeLimitTest(unittest.TestCase):
+    def test_default_limit_matches_download_cap(self) -> None:
+        from scalvs_metatron import geo_loader
+
+        self.assertEqual(geo_loader.MAX_DATASET_BYTES, 64 * 1024 * 1024)
+        self.assertEqual(geo_fetch._MAX_DATASET_BYTES, geo_loader.MAX_DATASET_BYTES)
+
+    def test_oversized_dataset_is_refused(self) -> None:
+        from scalvs_metatron import geo_loader
+        from scalvs_metatron.geo_loader import GeoDataError, read_dataset_bytes
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "geoip.dat"
+            target.write_bytes(b"x" * 33)
+            with mock.patch.object(geo_loader, "MAX_DATASET_BYTES", 32):
+                with self.assertRaisesRegex(GeoDataError, "larger than 32 bytes"):
+                    read_dataset_bytes(target)
+
+    def test_dataset_at_limit_is_read(self) -> None:
+        from scalvs_metatron import geo_loader
+        from scalvs_metatron.geo_loader import read_dataset_bytes
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "geoip.dat"
+            target.write_bytes(b"x" * 32)
+            with mock.patch.object(geo_loader, "MAX_DATASET_BYTES", 32):
+                self.assertEqual(read_dataset_bytes(target), b"x" * 32)
+
+    def test_from_files_refuses_oversized_dataset(self) -> None:
+        from scalvs_metatron import geo_loader
+        from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
+
+        with TemporaryDirectory() as tmp:
+            geoip = Path(tmp) / "geoip.dat"
+            geosite = Path(tmp) / "geosite.dat"
+            geoip.write_bytes(b"x" * 64)
+            geosite.write_bytes(b"")
+            with mock.patch.object(geo_loader, "MAX_DATASET_BYTES", 32):
+                with self.assertRaisesRegex(GeoDataError, "larger than"):
+                    GeoDataset.from_files(geoip, geosite)
+
+    def test_configured_load_refuses_oversized_dataset(self) -> None:
+        import hashlib
+        import os
+
+        from scalvs_metatron import geo_hook, geo_loader
+        from scalvs_metatron.geo_loader import GeoDataError
+
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "geo"
+            data.mkdir()
+            payload = b"x" * 64
+            for name in ("geoip.dat", "geosite.dat"):
+                (data / name).write_bytes(payload)
+            lockfile = Path(tmp) / "geo.lock.json"
+            lockfile.write_text("{}", encoding="utf-8")
+            lock = {
+                "datasets": [
+                    {"save_as": n, "sha256": hashlib.sha256(payload).hexdigest()}
+                    for n in ("geoip.dat", "geosite.dat")
+                ]
+            }
+            env = {"SCALVS_GEO_DATA_DIR": str(data), "SCALVS_GEO_LOCKFILE": str(lockfile)}
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(geo_hook, "load_lock", return_value=lock),
+                mock.patch.object(geo_loader, "MAX_DATASET_BYTES", 32),
+            ):
+                geo_hook.clear_geo_cache()
+                with self.assertRaisesRegex(GeoDataError, "larger than 32 bytes"):
+                    geo_hook.load_configured_dataset()

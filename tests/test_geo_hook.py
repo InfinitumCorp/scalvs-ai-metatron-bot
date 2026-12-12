@@ -74,7 +74,7 @@ class HookTest(unittest.TestCase):
         lockfile.write_text("{}", encoding="utf-8")
         os.environ["SCALVS_GEO_DATA_DIR"] = str(data)
         os.environ["SCALVS_GEO_LOCKFILE"] = str(lockfile)
-        read_bytes = Path.read_bytes
+        read_bytes = geo_hook.read_dataset_bytes
         reads: list[str] = []
 
         def read_then_replace(path: Path) -> bytes:
@@ -86,7 +86,7 @@ class HookTest(unittest.TestCase):
 
         with (
             mock.patch.object(geo_hook, "load_lock", return_value=lock),
-            mock.patch.object(Path, "read_bytes", read_then_replace),
+            mock.patch.object(geo_hook, "read_dataset_bytes", read_then_replace),
         ):
             loaded = geo_hook.load_configured_dataset()
         self.assertEqual(reads, ["geoip.dat", "geosite.dat"])
