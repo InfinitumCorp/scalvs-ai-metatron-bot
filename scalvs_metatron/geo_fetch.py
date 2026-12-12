@@ -38,6 +38,8 @@ _REDIRECT_HOSTS = {
     "github-releases.githubusercontent.com",
 }
 _MAX_DATASET_BYTES = 64 * 1024 * 1024
+# The lockfile lists two datasets; a much larger file is not a real lockfile.
+_MAX_LOCK_BYTES = 1024 * 1024
 _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
 _REPLACE_TIMEOUT_SECONDS = 10.0
@@ -191,11 +193,18 @@ def validate_entry(entry: dict) -> None:
 
 def load_lock(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        with path.open("rb") as handle:
+            raw = handle.read(_MAX_LOCK_BYTES + 1)
     except FileNotFoundError as exc:
         raise GeoFetchError(f"geo lockfile not found: {path}") from exc
     except OSError as exc:
         raise GeoFetchError(f"geo lockfile cannot be read: {path}") from exc
+    if len(raw) > _MAX_LOCK_BYTES:
+        raise GeoFetchError(
+            f"geo lockfile is larger than {_MAX_LOCK_BYTES} bytes: {path}"
+        )
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
         raise GeoFetchError(f"geo lockfile is not valid UTF-8: {path}") from exc
     except (ValueError, RecursionError) as exc:

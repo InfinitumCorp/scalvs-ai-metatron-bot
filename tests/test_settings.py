@@ -47,7 +47,7 @@ class SettingsTest(unittest.TestCase):
             settings_file.write_text("{}", encoding="utf-8")
             # Simulate an existing file that becomes unreadable at read time.
             with mock.patch.object(
-                Path, "read_text", side_effect=PermissionError("denied")
+                Path, "open", side_effect=PermissionError("denied")
             ):
                 with self.assertRaises(SettingsError) as caught:
                     read_settings(settings_file)

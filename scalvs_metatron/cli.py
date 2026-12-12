@@ -8,9 +8,10 @@ import json
 import math
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterator
 from contextlib import nullcontext
 from pathlib import Path
+from typing import BinaryIO
 
 from scalvs_metatron import __version__
 from scalvs_metatron.geo_fetch import GeoFetchError, fetch_datasets
@@ -29,6 +30,10 @@ from scalvs_metatron.settings import (
     set_geo_routing,
 )
 
+# Longest batch record, not counting its newline. Without a cap, input that
+# never sends a newline is buffered until memory runs out.
+_MAX_LINE_BYTES = 1024 * 1024
+
 _EPILOG = """
 Geo routing is off by default. While it is off, cyber policy, annotation,
 and logging stay on the default path and do not read geo datasets.
@@ -40,7 +45,7 @@ the current process. A process flag wins over the environment.
 
 `fetch` downloads the pinned datasets and `status` checks them. `annotate`
 and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
-line, and print one JSON result per line.
+line, and print one JSON result per line. A line over 1 MiB is rejected.
 """.strip()
 
 
@@ -202,15 +207,32 @@ def _print_status(config_path: str | None) -> int:
     return 0 if status["ready"] else 1
 
 
-def _run_batch(lines: Iterable[bytes], args: argparse.Namespace) -> int:
+def _bounded_lines(stream: BinaryIO) -> Iterator[bytes | None]:
+    """Yield each line of ``stream``, or None for one over the size limit.
+
+    The rest of an oversized line is read in pieces and dropped, so the next
+    line keeps its own number.
+    """
+    while line := stream.readline(_MAX_LINE_BYTES + 1):
+        if len(line) <= _MAX_LINE_BYTES or line.endswith(b"\n"):
+            yield line
+            continue
+        yield None
+        while line and not line.endswith(b"\n"):
+            line = stream.readline(_MAX_LINE_BYTES)
+
+
+def _run_batch(stream: BinaryIO, args: argparse.Namespace) -> int:
     """Process JSON Lines. A bad line is reported and the rest still run."""
     # Resolve the toggle and load the datasets once for the whole batch.
     enabled = is_geo_enabled(config_path=args.config, flag=args.geo_flag)
     dataset = load_configured_dataset() if enabled else None
     handler = annotate if args.command == "annotate" else policy_decision
     failures = 0
-    for number, raw in enumerate(lines, start=1):
+    for number, raw in enumerate(_bounded_lines(stream), start=1):
         try:
+            if raw is None:
+                raise ValueError(f"line is longer than {_MAX_LINE_BYTES} bytes")
             text = raw.decode("utf-8-sig").strip()
             if not text:
                 continue
@@ -257,8 +279,8 @@ def main(argv: list[str] | None = None) -> int:
                     if batch_input == "-"
                     else open(batch_input, "rb")
                 )
-                with source as lines:
-                    return _run_batch(lines, args)
+                with source as stream:
+                    return _run_batch(stream, args)
             except OSError as exc:
                 print(f"error: batch input or output failed: {exc}", file=sys.stderr)
                 return 1

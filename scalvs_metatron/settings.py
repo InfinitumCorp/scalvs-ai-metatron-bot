@@ -124,15 +124,29 @@ def _settings_lock(target: Path):
             handle.close()
 
 
+# A settings file holds a handful of keys; anything larger is not ours and
+# would only waste memory to parse.
+_MAX_SETTINGS_BYTES = 1024 * 1024
+
+
 def _read_settings_unlocked(target: Path) -> dict:
     """Parse one settings file. Missing file yields an empty object."""
     if not target.is_file():
         return {}
     try:
-        # utf-8-sig: Windows editors and PowerShell often prepend a BOM.
-        data = json.loads(target.read_text(encoding="utf-8-sig"))
+        with target.open("rb") as handle:
+            raw = handle.read(_MAX_SETTINGS_BYTES + 1)
+    except FileNotFoundError:
+        return {}  # vanished between the is_file() check and the open
     except OSError as exc:
         raise SettingsError(f"settings file cannot be read: {target}") from exc
+    if len(raw) > _MAX_SETTINGS_BYTES:
+        raise SettingsError(
+            f"settings file is larger than {_MAX_SETTINGS_BYTES} bytes: {target}"
+        )
+    try:
+        # utf-8-sig: Windows editors and PowerShell often prepend a BOM.
+        data = json.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
         raise SettingsError(f"settings file is not valid UTF-8: {target}") from exc
     except (ValueError, RecursionError) as exc:

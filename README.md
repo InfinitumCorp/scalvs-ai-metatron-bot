@@ -41,6 +41,7 @@ python -m scalvs_metatron settings
 `INFINITUM_GEO_ENABLED=on` or `off` overrides the saved toggle for one process.
 `--geo-routing` and `--no-geo-routing` on `annotate` and `policy` do the same
 without writing the settings file. A process flag wins over the environment.
+A settings file over 1 MiB is refused unread.
 
 Datasets are pinned in `data/geo.lock.json` and are not committed. Fetch them
 after you turn geo routing on, then check them:
@@ -57,7 +58,8 @@ A checkout stores datasets in `data/geo/`. An installed package uses the pins
 bundled with it and stores datasets in `$XDG_DATA_HOME/scalvs-metatron/geo`
 (default `~/.local/share/scalvs-metatron/geo`). `SCALVS_GEO_DATA_DIR` and
 `SCALVS_GEO_LOCKFILE` override both. When you change the pins, update
-`data/geo.lock.json` and `scalvs_metatron/geo.lock.json` together.
+`data/geo.lock.json` and `scalvs_metatron/geo.lock.json` together. A
+lockfile over 1 MiB is refused unread.
 
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
 and stops without keeping a bad file if either hash differs. See
@@ -67,7 +69,8 @@ Annotate or evaluate many records at once with JSON Lines, one object per line
 with optional `ip` and `domain` keys. The datasets load once. A bad line is
 reported on stderr with its line number, the other lines still run, and the
 exit code is 1. `ip` and `domain` must be strings, and `domain` must be a bare
-hostname: a URL or `host:port` is an error, not an empty match. Each result is
+hostname: a URL or `host:port` is an error, not an empty match. A line longer
+than 1 MiB is a bad line too, and is never held in memory whole. Each result is
 written as soon as its line is read, so another process can keep the pipe open
 and send records one at a time.
 
