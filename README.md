@@ -52,7 +52,9 @@ python -m scalvs_metatron status
 ```
 
 `python scripts/fetch_geo_data.py` does the same as `fetch`. `status` exits 1
-until both datasets are present and match the lockfile.
+until both datasets are present and match the lockfile. Each dataset is
+reported as `ok`, `missing`, `checksum mismatch`, `unreadable`, `too large`
+(over the 64 MiB load limit, not hashed) or `not a regular file`.
 
 A checkout stores datasets in `data/geo/`. An installed package uses the pins
 bundled with it and stores datasets in `$XDG_DATA_HOME/scalvs-metatron/geo`

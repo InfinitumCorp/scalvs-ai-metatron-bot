@@ -10,7 +10,9 @@ import hashlib
 import ipaddress
 import logging
 from collections.abc import Mapping
+from pathlib import Path
 
+from scalvs_metatron import geo_loader
 from scalvs_metatron.geo_fetch import GeoChecksumError, load_lock, sha256_file
 from scalvs_metatron.geo_loader import GeoDataset, GeoDataError, read_dataset_bytes
 from scalvs_metatron.paths import geo_data_dir, geo_lock_path
@@ -29,6 +31,8 @@ def dataset_status() -> dict:
     """Report whether the pinned datasets are on disk and match the lockfile.
 
     Reads and hashes the files but never parses them or touches the network.
+    A file the loader would refuse (not a regular file, or over the dataset
+    size limit) is never reported as ok, so ``ready`` means a load can work.
     Raises GeoFetchError when the lockfile itself cannot be used.
     """
     lock_path = geo_lock_path()
@@ -37,21 +41,41 @@ def dataset_status() -> dict:
     datasets = []
     for entry in lock["datasets"]:
         path = data_dir / entry["save_as"]
-        if not path.is_file():
-            state = "missing"
-        else:
-            try:
-                matches = sha256_file(path) == entry["sha256"]
-                state = "ok" if matches else "checksum mismatch"
-            except OSError:
-                state = "unreadable"
-        datasets.append({"name": entry["save_as"], "tag": entry["tag"], "state": state})
+        datasets.append(
+            {
+                "name": entry["save_as"],
+                "tag": entry["tag"],
+                "state": _dataset_state(path, entry["sha256"]),
+            }
+        )
     return {
         "lockfile": str(lock_path),
         "data_dir": str(data_dir),
         "datasets": datasets,
         "ready": all(item["state"] == "ok" for item in datasets),
     }
+
+
+def _dataset_state(path: Path, expected_sha256: str) -> str:
+    """Classify one dataset file for ``dataset_status``."""
+    if path.is_file():
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return "unreadable"
+        if size > geo_loader.MAX_DATASET_BYTES:
+            # Hashing it would be slow and the loader refuses it anyway.
+            return "too large"
+        try:
+            matches = sha256_file(path) == expected_sha256
+        except OSError:
+            return "unreadable"
+        return "ok" if matches else "checksum mismatch"
+    try:
+        exists = path.exists()
+    except OSError:
+        return "unreadable"
+    return "not a regular file" if exists else "missing"
 
 
 def load_configured_dataset() -> GeoDataset:
