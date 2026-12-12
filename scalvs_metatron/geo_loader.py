@@ -18,6 +18,10 @@ from pathlib import Path
 
 from scalvs_metatron.paths import retry_while_locked
 
+# Same ceiling geo_fetch applies to downloads; a dataset on disk larger than
+# this was not produced by fetch and is refused before it is read into memory.
+MAX_DATASET_BYTES = 64 * 1024 * 1024
+
 _MAX_REGEX_LENGTH = 256
 # DNS caps a name at 253 characters. Suffix matching is quadratic in the
 # number of labels, so one oversized value could stall a whole batch.
@@ -533,6 +537,27 @@ class _DomainIndex:
         return [self.codes[index] for index in sorted(seen)]
 
 
+def read_dataset_bytes(path: Path | str) -> bytes:
+    """Read a dataset file, refusing anything over MAX_DATASET_BYTES.
+
+    At most one byte past the limit is read, so an oversized or endless file
+    (a FIFO, /dev/zero) cannot exhaust memory.
+    """
+    limit = MAX_DATASET_BYTES
+
+    def read() -> bytes:
+        with Path(path).open("rb") as handle:
+            return handle.read(limit + 1)
+
+    try:
+        payload = retry_while_locked(read)
+    except OSError as exc:
+        raise GeoDataError(f"geo dataset {path} cannot be read: {exc}") from exc
+    if len(payload) > limit:
+        raise GeoDataError(f"geo dataset {path} is larger than {limit} bytes")
+    return payload
+
+
 class GeoDataset:
     """In-memory geoip and geosite data."""
 
@@ -556,13 +581,9 @@ class GeoDataset:
 
     @classmethod
     def from_files(cls, geoip_path: Path | str, geosite_path: Path | str) -> GeoDataset:
-        def read(path: Path | str) -> bytes:
-            try:
-                return retry_while_locked(Path(path).read_bytes)
-            except OSError as exc:
-                raise GeoDataError(f"geo dataset {path} cannot be read: {exc}") from exc
-
-        return cls.from_bytes(read(geoip_path), read(geosite_path))
+        return cls.from_bytes(
+            read_dataset_bytes(geoip_path), read_dataset_bytes(geosite_path)
+        )
 
     @property
     def ip_entry_count(self) -> int:

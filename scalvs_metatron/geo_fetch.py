@@ -21,6 +21,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
 from scalvs_metatron.paths import geo_data_dir, geo_lock_path, retry_while_locked
 
 _RELEASE_URL = re.compile(
@@ -37,7 +38,7 @@ _REDIRECT_HOSTS = {
     "objects.githubusercontent.com",
     "github-releases.githubusercontent.com",
 }
-_MAX_DATASET_BYTES = 64 * 1024 * 1024
+_MAX_DATASET_BYTES = MAX_DATASET_BYTES
 # The lockfile lists two datasets; a much larger file is not a real lockfile.
 _MAX_LOCK_BYTES = 1024 * 1024
 _MAX_SUM_BYTES = 4096

@@ -12,8 +12,8 @@ import logging
 from collections.abc import Mapping
 
 from scalvs_metatron.geo_fetch import GeoChecksumError, load_lock, sha256_file
-from scalvs_metatron.geo_loader import GeoDataset, GeoDataError
-from scalvs_metatron.paths import geo_data_dir, geo_lock_path, retry_while_locked
+from scalvs_metatron.geo_loader import GeoDataset, GeoDataError, read_dataset_bytes
+from scalvs_metatron.paths import geo_data_dir, geo_lock_path
 from scalvs_metatron.settings import is_geo_enabled
 
 logger = logging.getLogger("scalvs_metatron.geo")
@@ -73,10 +73,7 @@ def load_configured_dataset() -> GeoDataset:
             )
         # Hash and parse the same bytes: reading the file a second time could
         # pick up content that was swapped in after the check.
-        try:
-            payload = retry_while_locked(path.read_bytes)
-        except OSError as exc:
-            raise GeoDataError(f"geo dataset {name} cannot be read: {exc}") from exc
+        payload = read_dataset_bytes(path)
         digest = hashlib.sha256(payload).hexdigest()
         if digest != expected.get(name):
             raise GeoChecksumError(
