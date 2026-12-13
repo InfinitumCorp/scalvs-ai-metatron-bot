@@ -21,7 +21,7 @@ from scalvs_metatron.geo_hook import (
     load_configured_dataset,
     policy_decision,
 )
-from scalvs_metatron.geo_loader import GeoDataError
+from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
 from scalvs_metatron.paths import geo_data_dir, geo_lock_path
 from scalvs_metatron.settings import (
     SettingsError,
@@ -45,10 +45,25 @@ the current process. A process flag wins over the environment.
 
 `settings --json` prints the toggle as one JSON object. `fetch` downloads
 the pinned datasets and `status` checks them; `status --json` prints the
-same report as one JSON object. `annotate`
-and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
+same report as one JSON object. `--lock` and
+`--dest` on `status`, `annotate` and `policy` use the files that `fetch`
+wrote with the same options.
+`annotate` and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
 line, and print one JSON result per line. A line over 1 MiB is rejected.
 """.strip()
+
+
+def _path_text(value: str) -> str:
+    # An empty value, typically from an unset shell variable, must not fall
+    # back to the default: `--config ""` would rewrite the user's own settings.
+    if not value:
+        raise argparse.ArgumentTypeError("path must not be empty")
+    return value
+
+
+def _path(value: str) -> Path:
+    # Path("") is ".", so check before converting.
+    return Path(_path_text(value))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -62,6 +77,7 @@ def _parser() -> argparse.ArgumentParser:
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument(
         "--config",
+        type=_path_text,
         help="Settings file. Defaults to the user config path.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -90,6 +106,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_subject(annotate_cmd)
     _add_process_flag(annotate_cmd)
+    _add_dataset_paths(annotate_cmd)
 
     policy = commands.add_parser(
         "policy",
@@ -98,6 +115,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_subject(policy)
     _add_process_flag(policy)
+    _add_dataset_paths(policy)
 
     status = commands.add_parser(
         "status",
@@ -109,13 +127,15 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print one JSON object instead of text. The exit code is the same.",
     )
+    status.add_argument("--lock", type=_path, help="Lockfile to check against.")
+    status.add_argument("--dest", type=_path, help="Dataset directory to check.")
 
     fetch = commands.add_parser(
         "fetch",
         help="Download the pinned v2fly datasets and verify their checksums.",
     )
-    fetch.add_argument("--lock", type=Path, help="Lockfile. Defaults to the pinned one.")
-    fetch.add_argument("--dest", type=Path, help="Directory to write the datasets to.")
+    fetch.add_argument("--lock", type=_path, help="Lockfile. Defaults to the pinned one.")
+    fetch.add_argument("--dest", type=_path, help="Directory to write the datasets to.")
     return parser
 
 
@@ -146,6 +166,25 @@ def _add_process_flag(parser: argparse.ArgumentParser) -> None:
         help="Turn geo routing off for this process without saving it.",
     )
     parser.set_defaults(geo_flag=None)
+
+
+def _add_dataset_paths(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--lock", type=_path, help="Lockfile to verify the datasets against."
+    )
+    parser.add_argument(
+        "--dest", type=_path, help="Dataset directory to read when geo routing is on."
+    )
+
+
+def _load_for(args: argparse.Namespace) -> tuple[bool, GeoDataset | None]:
+    """Resolve the toggle, and load the datasets only when it is on."""
+    enabled = is_geo_enabled(config_path=args.config, flag=args.geo_flag)
+    if not enabled:
+        return False, None
+    paths = {"lock_path": args.lock, "data_dir": args.dest}
+    given = {name: path for name, path in paths.items() if path is not None}
+    return True, load_configured_dataset(**given)
 
 
 def _print_toggle(state: dict, as_json: bool = False) -> None:
@@ -220,9 +259,14 @@ def _reject_constant(name: str):
     raise ValueError(f"{name} is not valid JSON")
 
 
-def _print_status(config_path: str | None, as_json: bool = False) -> int:
+def _print_status(
+    config_path: str | None,
+    as_json: bool = False,
+    lock_path: Path | None = None,
+    data_dir: Path | None = None,
+) -> int:
     toggle = describe_geo_routing(config_path=config_path)
-    status = dataset_status()
+    status = dataset_status(lock_path, data_dir)
     if as_json:
         # One object on one line, so a health check can parse it without
         # depending on the text layout. ASCII escapes keep any path printable.
@@ -270,8 +314,7 @@ def _bounded_lines(stream: BinaryIO) -> Iterator[bytes | None]:
 def _run_batch(stream: BinaryIO, args: argparse.Namespace) -> int:
     """Process JSON Lines. A bad line is reported and the rest still run."""
     # Resolve the toggle and load the datasets once for the whole batch.
-    enabled = is_geo_enabled(config_path=args.config, flag=args.geo_flag)
-    dataset = load_configured_dataset() if enabled else None
+    enabled, dataset = _load_for(args)
     handler = annotate if args.command == "annotate" else policy_decision
     failures = 0
     for number, raw in enumerate(_bounded_lines(stream), start=1):
@@ -308,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     _escape_unprintable_output()
     try:
         if args.command == "status":
-            return _print_status(args.config, args.json)
+            return _print_status(args.config, args.json, args.lock, args.dest)
         if args.command == "fetch":
             fetch_datasets(args.lock or geo_lock_path(), args.dest or geo_data_dir())
             return 0
@@ -318,6 +361,10 @@ def main(argv: list[str] | None = None) -> int:
             _print_toggle(describe_geo_routing(config_path=args.config), args.json)
             return 0
         if batch_input is not None:
+            # Python sets sys.stdin to None when fd 0 is closed (`<&-`).
+            if batch_input == "-" and sys.stdin is None:
+                print("error: --input -: stdin is closed", file=sys.stderr)
+                return 1
             try:
                 source = (
                     nullcontext(sys.stdin.buffer)
@@ -334,13 +381,9 @@ def main(argv: list[str] | None = None) -> int:
             record["ip"] = args.ip
         if args.domain is not None:
             record["domain"] = args.domain
-        if args.command == "annotate":
-            result = annotate(record, config_path=args.config, flag=args.geo_flag)
-        else:
-            result = policy_decision(
-                record, config_path=args.config, flag=args.geo_flag
-            )
-        _emit(_encode(result))
+        enabled, dataset = _load_for(args)
+        handler = annotate if args.command == "annotate" else policy_decision
+        _emit(_encode(handler(record, flag=enabled, dataset=dataset)))
         return 0
     except (SettingsError, GeoDataError, GeoFetchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
