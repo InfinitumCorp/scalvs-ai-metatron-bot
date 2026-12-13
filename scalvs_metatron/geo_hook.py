@@ -9,13 +9,14 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import logging
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
 from scalvs_metatron import geo_loader
 from scalvs_metatron.geo_fetch import GeoChecksumError, load_lock, sha256_file
 from scalvs_metatron.geo_loader import GeoDataset, GeoDataError, read_dataset_bytes
-from scalvs_metatron.paths import geo_data_dir, geo_lock_path
+from scalvs_metatron.paths import geo_data_dir, geo_lock_path, stat_or_none
 from scalvs_metatron.settings import is_geo_enabled
 
 logger = logging.getLogger("scalvs_metatron.geo")
@@ -58,30 +59,37 @@ def dataset_status() -> dict:
 
 def _dataset_state(path: Path, expected_sha256: str) -> str:
     """Classify one dataset file for ``dataset_status``."""
-    if path.is_file():
-        try:
-            size = path.stat().st_size
-        except OSError:
-            return "unreadable"
-        if size > geo_loader.MAX_DATASET_BYTES:
-            # Hashing it would be slow and the loader refuses it anyway.
-            return "too large"
-        try:
-            matches = sha256_file(path) == expected_sha256
-        except OSError:
-            return "unreadable"
-        return "ok" if matches else "checksum mismatch"
     try:
-        exists = path.exists()
+        info = stat_or_none(path)
     except OSError:
         return "unreadable"
-    return "not a regular file" if exists else "missing"
+    if info is None:
+        return "missing"
+    if not stat.S_ISREG(info.st_mode):
+        return "not a regular file"
+    if info.st_size > geo_loader.MAX_DATASET_BYTES:
+        # Hashing it would be slow and the loader refuses it anyway.
+        return "too large"
+    try:
+        matches = sha256_file(path) == expected_sha256
+    except OSError:
+        return "unreadable"
+    return "ok" if matches else "checksum mismatch"
+
+
+def _is_present(path: Path, label: str) -> bool:
+    """True for a regular file. A path that cannot be checked is an error."""
+    try:
+        info = stat_or_none(path)
+    except OSError as exc:
+        raise GeoDataError(f"{label} cannot be read: {path}") from exc
+    return info is not None and stat.S_ISREG(info.st_mode)
 
 
 def load_configured_dataset() -> GeoDataset:
     """Load the pinned datasets after their checksums match the lockfile."""
     lock_path = geo_lock_path()
-    if not lock_path.is_file():
+    if not _is_present(lock_path, "geo lockfile"):
         raise GeoDataError(f"geo lockfile not found: {lock_path}")
     lock = load_lock(lock_path)
     expected = {entry["save_as"]: entry["sha256"] for entry in lock["datasets"]}
@@ -90,7 +98,7 @@ def load_configured_dataset() -> GeoDataset:
     digests = []
     for name in ("geoip.dat", "geosite.dat"):
         path = data_dir / name
-        if not path.is_file():
+        if not _is_present(path, f"geo dataset {name}"):
             raise GeoDataError(
                 f"geo dataset {name} is not in {data_dir}. "
                 "Run: python -m scalvs_metatron fetch"

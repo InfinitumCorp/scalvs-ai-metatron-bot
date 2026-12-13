@@ -14,6 +14,7 @@ import json
 import os
 import re
 import ssl
+import stat
 import sys
 import time
 import urllib.error
@@ -22,7 +23,12 @@ import uuid
 from pathlib import Path
 
 from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
-from scalvs_metatron.paths import geo_data_dir, geo_lock_path, retry_while_locked
+from scalvs_metatron.paths import (
+    geo_data_dir,
+    geo_lock_path,
+    retry_while_locked,
+    stat_or_none,
+)
 
 _RELEASE_URL = re.compile(
     r"^https://github\.com/v2fly/(?P<repo>geoip|domain-list-community)"
@@ -403,11 +409,12 @@ def fetch_datasets(
             )
         target = dest_dir / save_as
         existing_digest: str | None = None
-        if target.is_file():
-            try:
+        try:
+            info = stat_or_none(target)
+            if info is not None and stat.S_ISREG(info.st_mode):
                 existing_digest = sha256_file(target)
-            except OSError as exc:
-                raise GeoFetchError(f"existing {save_as} cannot be read: {exc}") from exc
+        except OSError as exc:
+            raise GeoFetchError(f"existing {save_as} cannot be read: {exc}") from exc
         if existing_digest == expected:
             _report(f"verified existing {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
             written.append(target)

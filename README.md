@@ -60,6 +60,8 @@ python -m scalvs_metatron status
 until both datasets are present and match the lockfile. Each dataset is
 reported as `ok`, `missing`, `checksum mismatch`, `unreadable`, `too large`
 (over the 64 MiB load limit, not hashed) or `not a regular file`.
+A settings file, lockfile or dataset in a directory you may not search is
+reported as unreadable, never treated as absent.
 
 `status --json` prints the same report as one JSON object on one line, with
 `geo_routing` (`saved`, `effective`, `source`, `config`), `lockfile`,
