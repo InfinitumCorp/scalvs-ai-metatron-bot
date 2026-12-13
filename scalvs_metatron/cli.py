@@ -45,8 +45,9 @@ the current process. A process flag wins over the environment.
 
 `settings --json` prints the toggle as one JSON object. `fetch` downloads
 the pinned datasets and `status` checks them; `status --json` prints the
-same report as one JSON object. `annotate`
-and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
+same report as one JSON object. `status --lock`
+and `--dest` check the files that `fetch` wrote with the same options.
+`annotate` and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
 line, and print one JSON result per line. A line over 1 MiB is rejected.
 """.strip()
 
@@ -123,6 +124,8 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print one JSON object instead of text. The exit code is the same.",
     )
+    status.add_argument("--lock", type=_path, help="Lockfile to check against.")
+    status.add_argument("--dest", type=_path, help="Dataset directory to check.")
 
     fetch = commands.add_parser(
         "fetch",
@@ -234,9 +237,14 @@ def _reject_constant(name: str):
     raise ValueError(f"{name} is not valid JSON")
 
 
-def _print_status(config_path: str | None, as_json: bool = False) -> int:
+def _print_status(
+    config_path: str | None,
+    as_json: bool = False,
+    lock_path: Path | None = None,
+    data_dir: Path | None = None,
+) -> int:
     toggle = describe_geo_routing(config_path=config_path)
-    status = dataset_status()
+    status = dataset_status(lock_path, data_dir)
     if as_json:
         # One object on one line, so a health check can parse it without
         # depending on the text layout. ASCII escapes keep any path printable.
@@ -322,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     _escape_unprintable_output()
     try:
         if args.command == "status":
-            return _print_status(args.config, args.json)
+            return _print_status(args.config, args.json, args.lock, args.dest)
         if args.command == "fetch":
             fetch_datasets(args.lock or geo_lock_path(), args.dest or geo_data_dir())
             return 0
@@ -332,6 +340,10 @@ def main(argv: list[str] | None = None) -> int:
             _print_toggle(describe_geo_routing(config_path=args.config), args.json)
             return 0
         if batch_input is not None:
+            # Python sets sys.stdin to None when fd 0 is closed (`<&-`).
+            if batch_input == "-" and sys.stdin is None:
+                print("error: --input -: stdin is closed", file=sys.stderr)
+                return 1
             try:
                 source = (
                     nullcontext(sys.stdin.buffer)

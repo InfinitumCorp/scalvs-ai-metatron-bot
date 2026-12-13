@@ -28,7 +28,9 @@ def clear_geo_cache() -> None:
     _CACHE.clear()
 
 
-def dataset_status() -> dict:
+def dataset_status(
+    lock_path: Path | None = None, data_dir: Path | None = None
+) -> dict:
     """Report whether the pinned datasets are on disk and match the lockfile.
 
     Reads and hashes the files but never parses them or touches the network.
@@ -36,9 +38,9 @@ def dataset_status() -> dict:
     size limit) is never reported as ok, so ``ready`` means a load can work.
     Raises GeoFetchError when the lockfile itself cannot be used.
     """
-    lock_path = geo_lock_path()
+    lock_path = geo_lock_path(lock_path)
     lock = load_lock(lock_path)
-    data_dir = geo_data_dir()
+    data_dir = geo_data_dir(data_dir)
     datasets = []
     for entry in lock["datasets"]:
         path = data_dir / entry["save_as"]
