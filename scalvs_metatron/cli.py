@@ -22,7 +22,12 @@ from scalvs_metatron.geo_hook import (
     policy_decision,
 )
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
-from scalvs_metatron.paths import geo_data_dir, geo_lock_path
+from scalvs_metatron.paths import (
+    geo_data_dir,
+    geo_lock_path,
+    path_argument,
+    path_text,
+)
 from scalvs_metatron.settings import (
     SettingsError,
     describe_geo_routing,
@@ -53,19 +58,6 @@ line, and print one JSON result per line. A line over 1 MiB is rejected.
 """.strip()
 
 
-def _path_text(value: str) -> str:
-    # An empty value, typically from an unset shell variable, must not fall
-    # back to the default: `--config ""` would rewrite the user's own settings.
-    if not value:
-        raise argparse.ArgumentTypeError("path must not be empty")
-    return value
-
-
-def _path(value: str) -> Path:
-    # Path("") is ".", so check before converting.
-    return Path(_path_text(value))
-
-
 def _subject_text(value: str) -> str:
     # A blank value would exit 0 with no matches, which reads as a lookup that
     # found nothing when none was made.
@@ -85,7 +77,7 @@ def _parser() -> argparse.ArgumentParser:
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument(
         "--config",
-        type=_path_text,
+        type=path_text,
         help="Settings file. Defaults to the user config path.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -135,15 +127,15 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print one JSON object instead of text. The exit code is the same.",
     )
-    status.add_argument("--lock", type=_path, help="Lockfile to check against.")
-    status.add_argument("--dest", type=_path, help="Dataset directory to check.")
+    status.add_argument("--lock", type=path_argument, help="Lockfile to check against.")
+    status.add_argument("--dest", type=path_argument, help="Dataset directory to check.")
 
     fetch = commands.add_parser(
         "fetch",
         help="Download the pinned v2fly datasets and verify their checksums.",
     )
-    fetch.add_argument("--lock", type=_path, help="Lockfile. Defaults to the pinned one.")
-    fetch.add_argument("--dest", type=_path, help="Directory to write the datasets to.")
+    fetch.add_argument("--lock", type=path_argument, help="Lockfile. Defaults to the pinned one.")
+    fetch.add_argument("--dest", type=path_argument, help="Directory to write the datasets to.")
     return parser
 
 
@@ -178,10 +170,10 @@ def _add_process_flag(parser: argparse.ArgumentParser) -> None:
 
 def _add_dataset_paths(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--lock", type=_path, help="Lockfile to verify the datasets against."
+        "--lock", type=path_argument, help="Lockfile to verify the datasets against."
     )
     parser.add_argument(
-        "--dest", type=_path, help="Dataset directory to read when geo routing is on."
+        "--dest", type=path_argument, help="Dataset directory to read when geo routing is on."
     )
 
 

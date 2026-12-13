@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import errno
 import os
 import time
@@ -13,6 +14,22 @@ from typing import TypeVar
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _LOCKED_READ_TIMEOUT_SECONDS = 2.0
 _T = TypeVar("_T")
+
+
+def path_text(value: str) -> str:
+    """argparse type for a path option: refuse an empty value.
+
+    An empty value, typically from an unset shell variable, must not fall
+    back to the default: `--config ""` would rewrite the user's own settings.
+    """
+    if not value:
+        raise argparse.ArgumentTypeError("path must not be empty")
+    return value
+
+
+def path_argument(value: str) -> Path:
+    # Path("") is ".", so check before converting.
+    return Path(path_text(value))
 
 
 def retry_while_locked(read: Callable[[], _T]) -> _T:
