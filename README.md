@@ -108,7 +108,9 @@ cap `fetch` applies to downloads) is refused before it is read into memory.
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
 and stops without keeping a bad file if either hash differs. A closed output
 pipe (`fetch | head -1`) only drops the progress lines; both datasets are still
-fetched. See `THIRD_PARTY_NOTICES` for attribution.
+fetched. A fetch that is killed outright can leave a hidden `.partial` staging
+file; a later fetch into the same directory removes it once it is a day old.
+See `THIRD_PARTY_NOTICES` for attribution.
 
 Annotate or evaluate many records at once with JSON Lines, one object per line
 with optional `ip` and `domain` keys. The datasets load once. A bad line is
