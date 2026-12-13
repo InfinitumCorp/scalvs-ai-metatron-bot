@@ -43,6 +43,11 @@ python -m scalvs_metatron settings
 without writing the settings file. A process flag wins over the environment.
 A settings file over 1 MiB is refused unread.
 
+`settings --json` (alone or with `--geo-routing on|off`) prints the toggle as
+one JSON object on one line: `saved`, `effective`, `source` and `config`, the
+same keys as `geo_routing` in `status --json`. If the settings file cannot be
+used, stdout stays empty and the error goes to stderr with exit 1.
+
 Datasets are pinned in `data/geo.lock.json` and are not committed. Fetch them
 after you turn geo routing on, then check them:
 

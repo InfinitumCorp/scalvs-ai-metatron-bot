@@ -43,8 +43,9 @@ and logging stay on the default path and do not read geo datasets.
 INFINITUM_GEO_ENABLED, when set to on or off, overrides the saved toggle for
 the current process. A process flag wins over the environment.
 
-`fetch` downloads the pinned datasets and `status` checks them; `status
---json` prints the same report as one JSON object. `annotate`
+`settings --json` prints the toggle as one JSON object. `fetch` downloads
+the pinned datasets and `status` checks them; `status --json` prints the
+same report as one JSON object. `annotate`
 and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
 line, and print one JSON result per line. A line over 1 MiB is rejected.
 """.strip()
@@ -75,6 +76,11 @@ def _parser() -> argparse.ArgumentParser:
         "--geo-routing",
         choices=("on", "off"),
         help="Persist geo routing. Off keeps the default behavior.",
+    )
+    settings.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the toggle as one JSON object instead of text.",
     )
 
     annotate_cmd = commands.add_parser(
@@ -142,7 +148,20 @@ def _add_process_flag(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(geo_flag=None)
 
 
-def _print_toggle(state: dict) -> None:
+def _print_toggle(state: dict, as_json: bool = False) -> None:
+    if as_json:
+        # Same keys as the geo_routing object in `status --json`.
+        _emit(
+            _encode(
+                {
+                    "saved": state["geo_routing"],
+                    "effective": state["effective"],
+                    "source": state["source"],
+                    "config": state["config"],
+                }
+            )
+        )
+        return
     _emit(f"geo-routing: {'on' if state['geo_routing'] else 'off'}")
     _emit(f"effective: {'on' if state['effective'] else 'off'}")
     _emit(f"source: {state['source']}")
@@ -296,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "settings":
             if args.geo_routing is not None:
                 set_geo_routing(args.geo_routing == "on", args.config)
-            _print_toggle(describe_geo_routing(config_path=args.config))
+            _print_toggle(describe_geo_routing(config_path=args.config), args.json)
             return 0
         if batch_input is not None:
             try:
