@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -82,6 +83,61 @@ class PackagingTest(unittest.TestCase):
             [dataset["state"] for dataset in report["datasets"]],
             ["missing", "missing"],
         )
+
+
+@unittest.skipUnless(importlib.util.find_spec("setuptools"), "setuptools not installed")
+class SourceDistributionTest(unittest.TestCase):
+    def test_sdist_carries_test_inputs_but_no_downloaded_datasets(self) -> None:
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            for name in ("scalvs_metatron", "scripts", "tests"):
+                shutil.copytree(
+                    ROOT / name,
+                    source / name,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            top = (
+                ".gitignore",
+                "MANIFEST.in",
+                "README.md",
+                "THIRD_PARTY_NOTICES",
+                "pyproject.toml",
+                "data/geo.lock.json",
+            )
+            (source / "data" / "geo").mkdir(parents=True)
+            for name in top:
+                shutil.copy2(ROOT / name, source / name)
+            # Stand-ins for a developer's fetched datasets.
+            (source / "data" / "geo" / "geoip.dat").write_bytes(b"downloaded")
+            (source / "data" / "geo" / "geosite.dat").write_bytes(b"downloaded")
+            out = Path(tmp) / "out"
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; from setuptools import build_meta;"
+                    " build_meta.build_sdist(sys.argv[1])",
+                    str(out),
+                ],
+                cwd=source,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            (archive,) = out.glob("*.tar.gz")
+            with tarfile.open(archive) as sdist:
+                names = {name.partition("/")[2] for name in sdist.getnames()}
+        needed = (
+            *top,
+            "scalvs_metatron/geo.lock.json",
+            "scripts/fetch_geo_data.py",
+            "tests/__init__.py",
+            "tests/dat_encode.py",
+            "tests/fixtures/geoip.dat",
+            "tests/fixtures/geosite.dat",
+        )
+        self.assertEqual([name for name in needed if name not in names], [])
+        self.assertEqual([name for name in names if name.startswith("data/geo/")], [])
 
 
 if __name__ == "__main__":
