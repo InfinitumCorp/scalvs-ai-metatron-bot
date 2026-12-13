@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from scalvs_metatron.paths import settings_path
+from scalvs_metatron.paths import settings_path, stat_or_none
 
 ENV_GEO_ENABLED = "INFINITUM_GEO_ENABLED"
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -129,9 +130,23 @@ def _settings_lock(target: Path):
 _MAX_SETTINGS_BYTES = 1024 * 1024
 
 
+def _settings_mode(target: Path) -> int | None:
+    """Return the file mode of ``target``, or None when it does not exist."""
+    try:
+        info = stat_or_none(target)
+    except OSError as exc:
+        raise SettingsError(f"settings file cannot be read: {target}") from exc
+    return None if info is None else info.st_mode
+
+
+def _is_settings_file(target: Path) -> bool:
+    mode = _settings_mode(target)
+    return mode is not None and stat.S_ISREG(mode)
+
+
 def _read_settings_unlocked(target: Path) -> dict:
     """Parse one settings file. Missing file yields an empty object."""
-    if not target.is_file():
+    if not _is_settings_file(target):
         return {}
     try:
         with target.open("rb") as handle:
@@ -166,9 +181,10 @@ def read_settings(path: Path | str | None = None) -> dict:
     are read without it rather than refused.
     """
     target = settings_path(path)
-    if target.is_dir():
+    mode = _settings_mode(target)
+    if mode is not None and stat.S_ISDIR(mode):
         raise SettingsError(f"settings path is a directory, not a file: {target}")
-    if not target.is_file():
+    if mode is None or not stat.S_ISREG(mode):
         return {}
     try:
         with _settings_lock(target):
@@ -201,7 +217,7 @@ def geo_routing_source(
     if env_geo_override() is not None:
         return "environment"
     target = settings_path(config_path)
-    if target.is_file() and "geo_routing" in read_settings(target):
+    if _is_settings_file(target) and "geo_routing" in read_settings(target):
         return "config"
     return "default"
 

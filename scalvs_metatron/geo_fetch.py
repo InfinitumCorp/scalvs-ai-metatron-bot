@@ -14,6 +14,7 @@ import json
 import os
 import re
 import ssl
+import stat
 import sys
 import time
 import urllib.error
@@ -22,7 +23,12 @@ import uuid
 from pathlib import Path
 
 from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
-from scalvs_metatron.paths import geo_data_dir, geo_lock_path, retry_while_locked
+from scalvs_metatron.paths import (
+    geo_data_dir,
+    geo_lock_path,
+    retry_while_locked,
+    stat_or_none,
+)
 
 _RELEASE_URL = re.compile(
     r"^https://github\.com/v2fly/(?P<repo>geoip|domain-list-community)"
@@ -101,6 +107,27 @@ def _require_complete(response, url: str) -> None:
         raise GeoFetchError(
             f"download interrupted for {_safe_url(url)}: {remaining} bytes missing"
         ) from http.client.IncompleteRead(b"", remaining)
+
+
+def _report(line: str) -> None:
+    """Print one progress line. A closed stdout must not stop the fetch.
+
+    With ``fetch | head -1`` the reader leaves after the first dataset; the
+    second one still has to be downloaded and verified.
+    """
+    try:
+        print(line, flush=True)
+    except OSError as exc:
+        # Windows reports a closed pipe as EINVAL.
+        if not (isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL):
+            raise
+        # Later lines and the interpreter's exit flush go nowhere instead.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        except (OSError, ValueError):
+            pass
 
 
 def sha256_file(path: Path) -> str:
@@ -382,13 +409,14 @@ def fetch_datasets(
             )
         target = dest_dir / save_as
         existing_digest: str | None = None
-        if target.is_file():
-            try:
+        try:
+            info = stat_or_none(target)
+            if info is not None and stat.S_ISREG(info.st_mode):
                 existing_digest = sha256_file(target)
-            except OSError as exc:
-                raise GeoFetchError(f"existing {save_as} cannot be read: {exc}") from exc
+        except OSError as exc:
+            raise GeoFetchError(f"existing {save_as} cannot be read: {exc}") from exc
         if existing_digest == expected:
-            print(f"verified existing {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
+            _report(f"verified existing {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
             written.append(target)
             continue
         # A per-writer staging name keeps two concurrent fetch processes from
@@ -424,7 +452,7 @@ def fetch_datasets(
             except OSError:
                 pass
             raise
-        print(f"verified {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
+        _report(f"verified {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
         written.append(target)
     return written
 

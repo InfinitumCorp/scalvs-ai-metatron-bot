@@ -60,6 +60,8 @@ python -m scalvs_metatron status
 until both datasets are present and match the lockfile. Each dataset is
 reported as `ok`, `missing`, `checksum mismatch`, `unreadable`, `too large`
 (over the 64 MiB load limit, not hashed) or `not a regular file`.
+A settings file, lockfile or dataset in a directory you may not search is
+reported as unreadable, never treated as absent.
 
 `status --json` prints the same report as one JSON object on one line, with
 `geo_routing` (`saved`, `effective`, `source`, `config`), `lockfile`,
@@ -76,8 +78,9 @@ lockfile over 1 MiB is refused unread, and a dataset file over 64 MiB (the same
 cap `fetch` applies to downloads) is refused before it is read into memory.
 
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
-and stops without keeping a bad file if either hash differs. See
-`THIRD_PARTY_NOTICES` for attribution.
+and stops without keeping a bad file if either hash differs. A closed output
+pipe (`fetch | head -1`) only drops the progress lines; both datasets are still
+fetched. See `THIRD_PARTY_NOTICES` for attribution.
 
 Annotate or evaluate many records at once with JSON Lines, one object per line
 with optional `ip` and `domain` keys. The datasets load once. A bad line is

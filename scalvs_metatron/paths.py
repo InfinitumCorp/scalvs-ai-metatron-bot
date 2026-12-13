@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import time
 from collections.abc import Callable
@@ -29,6 +30,28 @@ def retry_while_locked(read: Callable[[], _T]) -> _T:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.05)
+
+
+# Errors that mean nothing is there to read.
+_ABSENT_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EBADF)
+
+
+def stat_or_none(path: Path) -> os.stat_result | None:
+    """Stat ``path``, returning None when nothing is there.
+
+    Any other failure, such as a directory that may not be searched, raises
+    OSError. ``Path.is_file`` differs between Python versions there: it raises
+    before 3.14 and answers False from 3.14, which would read an unusable
+    file as an absent one.
+    """
+    try:
+        return path.stat()
+    except OSError as exc:
+        if exc.errno in _ABSENT_ERRNOS:
+            return None
+        raise
+    except ValueError:
+        return None  # e.g. an embedded null byte: no such file can exist
 
 
 def source_root() -> Path | None:
