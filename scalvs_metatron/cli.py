@@ -51,6 +51,19 @@ line, and print one JSON result per line. A line over 1 MiB is rejected.
 """.strip()
 
 
+def _path_text(value: str) -> str:
+    # An empty value, typically from an unset shell variable, must not fall
+    # back to the default: `--config ""` would rewrite the user's own settings.
+    if not value:
+        raise argparse.ArgumentTypeError("path must not be empty")
+    return value
+
+
+def _path(value: str) -> Path:
+    # Path("") is ".", so check before converting.
+    return Path(_path_text(value))
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scalvs-metatron",
@@ -62,6 +75,7 @@ def _parser() -> argparse.ArgumentParser:
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument(
         "--config",
+        type=_path_text,
         help="Settings file. Defaults to the user config path.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -114,8 +128,8 @@ def _parser() -> argparse.ArgumentParser:
         "fetch",
         help="Download the pinned v2fly datasets and verify their checksums.",
     )
-    fetch.add_argument("--lock", type=Path, help="Lockfile. Defaults to the pinned one.")
-    fetch.add_argument("--dest", type=Path, help="Directory to write the datasets to.")
+    fetch.add_argument("--lock", type=_path, help="Lockfile. Defaults to the pinned one.")
+    fetch.add_argument("--dest", type=_path, help="Directory to write the datasets to.")
     return parser
 
 

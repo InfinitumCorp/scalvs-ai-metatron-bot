@@ -43,6 +43,19 @@ python -m scalvs_metatron settings
 without writing the settings file. A process flag wins over the environment.
 A settings file over 1 MiB is refused unread.
 
+Environment variables (an empty value counts as unset):
+
+| Variable | Effect | Default |
+| --- | --- | --- |
+| `INFINITUM_GEO_ENABLED` | `on` or `off` overrides the saved toggle (`1`/`0`, `true`/`false` and `yes`/`no` also work) | saved toggle |
+| `SCALVS_METATRON_CONFIG` | Settings file; `--config` wins | `$XDG_CONFIG_HOME/scalvs-metatron/settings.json`, else `~/.config/scalvs-metatron/settings.json` |
+| `SCALVS_METATRON_ROOT` | Source root that holds `data/geo.lock.json` and `data/geo/` | the checkout the package runs from |
+| `SCALVS_GEO_DATA_DIR` | Dataset directory; `fetch --dest` wins | see below |
+| `SCALVS_GEO_LOCKFILE` | Lockfile with the trusted hashes; `fetch --lock` wins | see below |
+
+An empty path argument (`--config ""`, `--lock ""`, `--dest ""`) is a usage
+error with exit 2. It never falls back to the default.
+
 `settings --json` (alone or with `--geo-routing on|off`) prints the toggle as
 one JSON object on one line: `saved`, `effective`, `source` and `config`, the
 same keys as `geo_routing` in `status --json`. If the settings file cannot be
