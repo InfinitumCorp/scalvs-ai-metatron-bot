@@ -240,6 +240,20 @@ def is_geo_enabled(
     return saved_geo_routing(config_path)
 
 
+def _write_private(path: Path, payload: str) -> None:
+    """Create ``path`` readable by its owner only and flush it to disk.
+
+    The settings object can hold other keys, so the file must never exist with
+    wider permissions, not even before a later chmod. Without the fsync, a
+    power cut after the rename can leave an empty settings file.
+    """
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
     """Persist the geo-routing toggle and leave other keys in place."""
     if not isinstance(enabled, bool):
@@ -273,16 +287,20 @@ def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
             temporary = destination.with_name(
                 f"{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
             )
-            temporary.write_text(payload, encoding="utf-8")
+            _write_private(temporary, payload)
+            # The umask may have removed owner bits from the create mode.
             os.chmod(temporary, 0o600)
             temporary.replace(destination)
             os.chmod(destination, 0o600)
-        except OSError as exc:
+        except BaseException as exc:
+            # Includes Ctrl-C, so an interrupted save leaves no temporary file.
             if temporary is not None:
                 try:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
+            if not isinstance(exc, OSError):
+                raise
             raise SettingsError(f"settings file cannot be written: {target}") from exc
     return target
 
