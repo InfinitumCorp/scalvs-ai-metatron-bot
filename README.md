@@ -55,6 +55,10 @@ Environment variables (an empty value counts as unset):
 
 An empty path argument (`--config ""`, `--lock ""`, `--dest ""`) is a usage
 error with exit 2. It never falls back to the default.
+A blank `--ip` or `--domain` (for example from an unset shell variable) is also
+a usage error with exit 2, even while geo routing is off, so it never reads as
+a lookup that matched nothing. Blank `ip` or `domain` fields inside `--input`
+records are unchanged.
 
 `settings --json` (alone or with `--geo-routing on|off`) prints the toggle as
 one JSON object on one line: `saved`, `effective`, `source` and `config`, the

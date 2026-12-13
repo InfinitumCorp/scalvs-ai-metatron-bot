@@ -66,6 +66,14 @@ def _path(value: str) -> Path:
     return Path(_path_text(value))
 
 
+def _subject_text(value: str) -> str:
+    # A blank value would exit 0 with no matches, which reads as a lookup that
+    # found nothing when none was made.
+    if not value.strip():
+        raise argparse.ArgumentTypeError("value must not be blank")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scalvs-metatron",
@@ -140,8 +148,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _add_subject(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--ip", help="IP address to annotate when geo routing is on.")
-    parser.add_argument("--domain", help="Domain to annotate when geo routing is on.")
+    parser.add_argument("--ip", type=_subject_text, help="IP address to annotate when geo routing is on.")
+    parser.add_argument("--domain", type=_subject_text, help="Domain to annotate when geo routing is on.")
     parser.add_argument(
         "--input",
         metavar="FILE",
