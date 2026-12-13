@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import logging
+import shlex
 import stat
 from collections.abc import Mapping
 from pathlib import Path
@@ -88,14 +89,27 @@ def _is_present(path: Path, label: str) -> bool:
     return info is not None and stat.S_ISREG(info.st_mode)
 
 
-def load_configured_dataset() -> GeoDataset:
+def _fetch_command(lock_path: Path | None, data_dir: Path | None) -> str:
+    """The fetch that fills the location a load was asked to read."""
+    command = "python -m scalvs_metatron fetch"
+    if lock_path is not None:
+        command += f" --lock {shlex.quote(str(lock_path))}"
+    if data_dir is not None:
+        command += f" --dest {shlex.quote(str(data_dir))}"
+    return command
+
+
+def load_configured_dataset(
+    lock_path: Path | None = None, data_dir: Path | None = None
+) -> GeoDataset:
     """Load the pinned datasets after their checksums match the lockfile."""
-    lock_path = geo_lock_path()
+    hint = _fetch_command(lock_path, data_dir)
+    lock_path = geo_lock_path(lock_path)
     if not _is_present(lock_path, "geo lockfile"):
         raise GeoDataError(f"geo lockfile not found: {lock_path}")
     lock = load_lock(lock_path)
     expected = {entry["save_as"]: entry["sha256"] for entry in lock["datasets"]}
-    data_dir = geo_data_dir()
+    data_dir = geo_data_dir(data_dir)
     payloads = []
     digests = []
     for name in ("geoip.dat", "geosite.dat"):
@@ -103,7 +117,7 @@ def load_configured_dataset() -> GeoDataset:
         if not _is_present(path, f"geo dataset {name}"):
             raise GeoDataError(
                 f"geo dataset {name} is not in {data_dir}. "
-                "Run: python -m scalvs_metatron fetch"
+                f"Run: {hint}"
             )
         # Hash and parse the same bytes: reading the file a second time could
         # pick up content that was swapped in after the check.

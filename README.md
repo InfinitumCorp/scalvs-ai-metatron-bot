@@ -50,8 +50,8 @@ Environment variables (an empty value counts as unset):
 | `INFINITUM_GEO_ENABLED` | `on` or `off` overrides the saved toggle (`1`/`0`, `true`/`false` and `yes`/`no` also work) | saved toggle |
 | `SCALVS_METATRON_CONFIG` | Settings file; `--config` wins | `$XDG_CONFIG_HOME/scalvs-metatron/settings.json`, else `~/.config/scalvs-metatron/settings.json` |
 | `SCALVS_METATRON_ROOT` | Source root that holds `data/geo.lock.json` and `data/geo/` | the checkout the package runs from |
-| `SCALVS_GEO_DATA_DIR` | Dataset directory; `--dest` on `fetch` and `status` wins | see below |
-| `SCALVS_GEO_LOCKFILE` | Lockfile with the trusted hashes; `--lock` on `fetch` and `status` wins | see below |
+| `SCALVS_GEO_DATA_DIR` | Dataset directory; `--dest` on `fetch`, `status`, `annotate` and `policy` wins | see below |
+| `SCALVS_GEO_LOCKFILE` | Lockfile with the trusted hashes; `--lock` on `fetch`, `status`, `annotate` and `policy` wins | see below |
 
 An empty path argument (`--config ""`, `--lock ""`, `--dest ""`) is a usage
 error with exit 2. It never falls back to the default.
@@ -76,9 +76,16 @@ reported as `ok`, `missing`, `checksum mismatch`, `unreadable`, `too large`
 A settings file, lockfile or dataset in a directory you may not search is
 reported as unreadable, never treated as absent.
 
-`status --lock FILE --dest DIR` checks the files that `fetch` wrote with the
-same options. `annotate` and `policy` do not take these options: point
-`SCALVS_GEO_DATA_DIR` and `SCALVS_GEO_LOCKFILE` at a custom location for them.
+`--lock FILE` and `--dest DIR` on `status`, `annotate` and `policy` use the
+files that `fetch` wrote with the same options:
+
+```bash
+python -m scalvs_metatron fetch --dest /srv/geo
+python -m scalvs_metatron status --dest /srv/geo
+python -m scalvs_metatron policy --geo-routing --dest /srv/geo --ip 192.0.2.1
+```
+
+While geo routing is off, `annotate` and `policy` read neither path.
 
 `status --json` prints the same report as one JSON object on one line, with
 `geo_routing` (`saved`, `effective`, `source`, `config`), `lockfile`,
