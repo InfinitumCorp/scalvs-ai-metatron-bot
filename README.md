@@ -43,6 +43,11 @@ python -m scalvs_metatron settings
 without writing the settings file. A process flag wins over the environment.
 A settings file over 1 MiB is refused unread.
 
+`settings --json` (alone or with `--geo-routing on|off`) prints the toggle as
+one JSON object on one line: `saved`, `effective`, `source` and `config`, the
+same keys as `geo_routing` in `status --json`. If the settings file cannot be
+used, stdout stays empty and the error goes to stderr with exit 1.
+
 Datasets are pinned in `data/geo.lock.json` and are not committed. Fetch them
 after you turn geo routing on, then check them:
 
@@ -55,6 +60,12 @@ python -m scalvs_metatron status
 until both datasets are present and match the lockfile. Each dataset is
 reported as `ok`, `missing`, `checksum mismatch`, `unreadable`, `too large`
 (over the 64 MiB load limit, not hashed) or `not a regular file`.
+
+`status --json` prints the same report as one JSON object on one line, with
+`geo_routing` (`saved`, `effective`, `source`, `config`), `lockfile`,
+`data_dir`, `datasets` (each with `name`, `tag` and `state`) and `ready`. The
+exit code is the same as the text form. If the settings file or lockfile
+cannot be used, stdout stays empty and the error goes to stderr with exit 1.
 
 A checkout stores datasets in `data/geo/`. An installed package uses the pins
 bundled with it and stores datasets in `$XDG_DATA_HOME/scalvs-metatron/geo`
