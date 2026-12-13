@@ -56,6 +56,12 @@ until both datasets are present and match the lockfile. Each dataset is
 reported as `ok`, `missing`, `checksum mismatch`, `unreadable`, `too large`
 (over the 64 MiB load limit, not hashed) or `not a regular file`.
 
+`status --json` prints the same report as one JSON object on one line, with
+`geo_routing` (`saved`, `effective`, `source`, `config`), `lockfile`,
+`data_dir`, `datasets` (each with `name`, `tag` and `state`) and `ready`. The
+exit code is the same as the text form. If the settings file or lockfile
+cannot be used, stdout stays empty and the error goes to stderr with exit 1.
+
 A checkout stores datasets in `data/geo/`. An installed package uses the pins
 bundled with it and stores datasets in `$XDG_DATA_HOME/scalvs-metatron/geo`
 (default `~/.local/share/scalvs-metatron/geo`). `SCALVS_GEO_DATA_DIR` and

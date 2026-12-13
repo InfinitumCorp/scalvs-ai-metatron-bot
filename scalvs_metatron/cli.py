@@ -43,7 +43,8 @@ and logging stay on the default path and do not read geo datasets.
 INFINITUM_GEO_ENABLED, when set to on or off, overrides the saved toggle for
 the current process. A process flag wins over the environment.
 
-`fetch` downloads the pinned datasets and `status` checks them. `annotate`
+`fetch` downloads the pinned datasets and `status` checks them; `status
+--json` prints the same report as one JSON object. `annotate`
 and `policy` accept `--input FILE` (or `-` for stdin) with one JSON object per
 line, and print one JSON result per line. A line over 1 MiB is rejected.
 """.strip()
@@ -92,10 +93,15 @@ def _parser() -> argparse.ArgumentParser:
     _add_subject(policy)
     _add_process_flag(policy)
 
-    commands.add_parser(
+    status = commands.add_parser(
         "status",
         parents=[shared],
         help="Check the toggle and the datasets. Exits 1 if datasets are not ready.",
+    )
+    status.add_argument(
+        "--json",
+        action="store_true",
+        help="Print one JSON object instead of text. The exit code is the same.",
     )
 
     fetch = commands.add_parser(
@@ -195,9 +201,29 @@ def _reject_constant(name: str):
     raise ValueError(f"{name} is not valid JSON")
 
 
-def _print_status(config_path: str | None) -> int:
+def _print_status(config_path: str | None, as_json: bool = False) -> int:
     toggle = describe_geo_routing(config_path=config_path)
     status = dataset_status()
+    if as_json:
+        # One object on one line, so a health check can parse it without
+        # depending on the text layout. ASCII escapes keep any path printable.
+        _emit(
+            _encode(
+                {
+                    "geo_routing": {
+                        "saved": toggle["geo_routing"],
+                        "effective": toggle["effective"],
+                        "source": toggle["source"],
+                        "config": toggle["config"],
+                    },
+                    "lockfile": status["lockfile"],
+                    "data_dir": status["data_dir"],
+                    "datasets": status["datasets"],
+                    "ready": status["ready"],
+                }
+            )
+        )
+        return 0 if status["ready"] else 1
     _emit(f"geo-routing: {'on' if toggle['effective'] else 'off'} ({toggle['source']})")
     _emit(f"lockfile: {status['lockfile']}")
     _emit(f"data: {status['data_dir']}")
@@ -263,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     _escape_unprintable_output()
     try:
         if args.command == "status":
-            return _print_status(args.config)
+            return _print_status(args.config, args.json)
         if args.command == "fetch":
             fetch_datasets(args.lock or geo_lock_path(), args.dest or geo_data_dir())
             return 0
