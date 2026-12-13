@@ -13,6 +13,12 @@ dependencies = []
 [project.scripts]
 scalvs-metatron = "scalvs_metatron.cli:main"
 
+[tool.setuptools]
+# The geo dataset attributions must travel with the package. setuptools' default
+# license patterns do not match this name. Move to [project] license-files once
+# the build requirement is setuptools>=77.
+license-files = ["THIRD_PARTY_NOTICES"]
+
 [tool.setuptools.packages.find]
 include = ["scalvs_metatron*"]
 

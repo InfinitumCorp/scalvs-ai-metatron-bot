@@ -1,0 +1,7 @@
+# The source distribution carries what its tests read. Downloaded datasets
+# (data/geo/) must never be packaged.
+include .gitignore THIRD_PARTY_NOTICES data/geo.lock.json
+graft scripts
+graft tests
+prune data/geo
+global-exclude __pycache__ *.py[cod]

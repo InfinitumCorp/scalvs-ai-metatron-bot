@@ -125,3 +125,6 @@ Run the tests:
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+The same command works in an unpacked source distribution. It carries the
+tests, fixtures, scripts and pins, never the downloaded datasets.

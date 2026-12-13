@@ -152,12 +152,20 @@ class LockfileTest(unittest.TestCase):
             target.write_bytes(b"synthetic")
             created = True
         try:
-            result = subprocess.run(
-                ["git", "check-ignore", "-q", "data/geo/geoip.dat"],
-                cwd=ROOT,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0)
+            with TemporaryDirectory() as tmp:
+                repo = ROOT
+                if not (ROOT / ".git").exists():
+                    # An unpacked sdist: apply its .gitignore in a scratch repo.
+                    repo = Path(tmp)
+                    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+                    ignore = (ROOT / ".gitignore").read_bytes()
+                    (repo / ".gitignore").write_bytes(ignore)
+                result = subprocess.run(
+                    ["git", "check-ignore", "-q", "data/geo/geoip.dat"],
+                    cwd=repo,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0)
         finally:
             if created:
                 target.unlink()
