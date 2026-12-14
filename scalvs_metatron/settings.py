@@ -248,7 +248,7 @@ def _write_private(path: Path, payload: str) -> None:
     power cut after the rename can leave an empty settings file.
     """
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(payload)
         handle.flush()
         os.fsync(handle.fileno())
@@ -280,6 +280,11 @@ def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
             raise SettingsError(
                 f"settings file is nested too deeply to rewrite: {target}"
             ) from exc
+        # Indenting and \u escapes can grow a readable file past the read
+        # limit, and every later command would then refuse it. The payload is
+        # ASCII and written without newline translation: one byte a character.
+        if len(payload) > _MAX_SETTINGS_BYTES:
+            raise SettingsError(f"settings file is too large to rewrite: {target}")
         temporary = None
         try:
             # Replacing a symlink would turn it into a regular file and leave

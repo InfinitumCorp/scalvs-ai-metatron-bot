@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scalvs_metatron.settings import SettingsError, set_geo_routing
+from scalvs_metatron.settings import SettingsError, read_settings, set_geo_routing
 
 
 class SettingsWriteTests(unittest.TestCase):
@@ -41,6 +41,16 @@ class SettingsWriteTests(unittest.TestCase):
                     self.assertTrue(link.is_symlink())
                     # No lock or temporary file is left beside it either.
                     self.assertEqual(sorted(os.listdir(directory)), ["fifo", "link"])
+
+    def test_save_never_writes_a_file_too_large_to_read_back(self) -> None:
+        # Readable as stored, but each two-byte letter is saved as \uXXXX.
+        original = json.dumps({"other": "\u044f" * 200_000}, ensure_ascii=False)
+        self.target.write_text(original, encoding="utf-8")
+        self.assertEqual(len(read_settings(self.target)["other"]), 200_000)
+        with self.assertRaisesRegex(SettingsError, "too large to rewrite"):
+            set_geo_routing(True, self.target)
+        self.assertEqual(self.target.read_text(encoding="utf-8"), original)
+        self.assertEqual(self.leftovers(), [])
 
     def test_temporary_file_is_never_readable_by_others(self) -> None:
         previous = os.umask(0)
