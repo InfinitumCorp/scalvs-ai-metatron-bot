@@ -26,6 +26,22 @@ class SettingsWriteTests(unittest.TestCase):
         return [path.name for path in self.directory.glob("*.tmp")]
 
     @unittest.skipIf(os.name == "nt", "Windows does not keep POSIX mode bits")
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_special_file_is_refused_and_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fifo = Path(directory) / "fifo"
+            os.mkfifo(fifo)
+            link = Path(directory) / "link"
+            link.symlink_to(fifo)
+            for target in (fifo, link):
+                with self.subTest(target=target.name):
+                    with self.assertRaisesRegex(SettingsError, "not a regular file"):
+                        set_geo_routing(True, target)
+                    self.assertTrue(stat.S_ISFIFO(os.stat(fifo).st_mode))
+                    self.assertTrue(link.is_symlink())
+                    # No lock or temporary file is left beside it either.
+                    self.assertEqual(sorted(os.listdir(directory)), ["fifo", "link"])
+
     def test_temporary_file_is_never_readable_by_others(self) -> None:
         previous = os.umask(0)
         self.addCleanup(os.umask, previous)

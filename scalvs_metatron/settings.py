@@ -259,6 +259,11 @@ def set_geo_routing(enabled: bool, path: Path | str | None = None) -> Path:
     if not isinstance(enabled, bool):
         raise SettingsError("geo_routing must be a boolean")
     target = settings_path(path)
+    # The save renames a new file over the target, which would destroy a device
+    # node or FIFO (as root, even /dev/null). Refuse before anything is created.
+    mode = _settings_mode(target)
+    if mode is not None and not stat.S_ISREG(mode):
+        raise SettingsError(f"settings path is not a regular file: {target}")
     # Create the parent first: both the sidecar lock file and the settings
     # file live there. exist_ok keeps concurrent creators from failing.
     try:

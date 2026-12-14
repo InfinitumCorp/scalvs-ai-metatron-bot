@@ -42,6 +42,8 @@ python -m scalvs_metatron settings
 `--geo-routing` and `--no-geo-routing` on `annotate` and `policy` do the same
 without writing the settings file. A process flag wins over the environment.
 A settings file over 1 MiB is refused unread.
+Saving the toggle only replaces a regular file: a settings path that is a
+directory, FIFO or device such as `/dev/null` is an error and is left alone.
 
 Environment variables (an empty value counts as unset):
 
