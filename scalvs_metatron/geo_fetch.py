@@ -10,6 +10,7 @@ import argparse
 import errno
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 
 from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
@@ -119,23 +121,83 @@ def _require_complete(response, url: str) -> None:
         ) from http.client.IncompleteRead(b"", remaining)
 
 
-def _body_chunks(response, url: str, size: int, seconds: float):
-    """Yield the body as it arrives, giving up after ``seconds`` in total.
+class _Deadline:
+    """Total time one attempt may take, redirects and headers included."""
+
+    def __init__(self, url: str, seconds: float) -> None:
+        self.url = url
+        self.seconds = seconds
+        self.expires = time.monotonic() + seconds
+
+    def check(self) -> None:
+        # No cause on the error, so it is not retried.
+        if time.monotonic() > self.expires:
+            raise GeoFetchError(
+                f"download took longer than {self.seconds:g}s for {_safe_url(self.url)}"
+            )
+
+
+# The running attempt's deadline, for responses that urllib creates itself.
+_ATTEMPT: ContextVar[_Deadline | None] = ContextVar("_ATTEMPT", default=None)
+
+
+class _DeadlineRaw(io.RawIOBase):
+    """Checks the clock before every receive from the socket."""
+
+    def __init__(self, raw, deadline: _Deadline) -> None:
+        self._raw = raw
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer):
+        self._deadline.check()
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        try:
+            self._raw.close()
+        finally:
+            super().close()
+
+
+class _DeadlineResponse(http.client.HTTPResponse):
+    """A server can trickle the headers too, so bound every read, not the body.
+
+    One ``readline`` or ``read1`` may receive many times; wrapping the socket
+    reader is the only place that sees each of them.
+    """
+
+    def __init__(self, sock, *args, **kwargs) -> None:
+        super().__init__(sock, *args, **kwargs)
+        deadline = _ATTEMPT.get()
+        if deadline is not None:
+            self.fp = io.BufferedReader(_DeadlineRaw(self.fp.detach(), deadline))
+
+
+class _DeadlineConnection(http.client.HTTPSConnection):
+    response_class = _DeadlineResponse
+
+
+class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        # No context argument: the default one verifies certificate and host.
+        return self.do_open(_DeadlineConnection, req)
+
+
+def _body_chunks(response, size: int, deadline: _Deadline):
+    """Yield the body as it arrives, giving up at the deadline.
 
     ``read(n)`` waits until ``n`` bytes are in, so a trickling server would
     never let the clock be checked; ``read1`` returns what one receive gave.
-    A deadline error has no cause, so it is not retried.
     """
-    deadline = time.monotonic() + seconds
     while True:
         chunk = response.read1(size)
         if not chunk:
             return
         yield chunk
-        if time.monotonic() > deadline:
-            raise GeoFetchError(
-                f"download took longer than {seconds:g}s for {_safe_url(url)}"
-            )
+        deadline.check()
 
 
 def _report(line: str) -> None:
@@ -363,7 +425,7 @@ class UrlTransport:
     _text_seconds: float = _TEXT_DEADLINE_SECONDS
 
     def __init__(self, retry_delays: tuple[float, ...] | None = None) -> None:
-        self._opener = urllib.request.build_opener(_GuardRedirect)
+        self._opener = urllib.request.build_opener(_GuardRedirect, _DeadlineHTTPSHandler)
         if retry_delays is not None:
             self._retry_delays = retry_delays
 
@@ -381,17 +443,35 @@ class UrlTransport:
                 time.sleep(delay)
         return operation()
 
+    def _within(self, seconds: float, url: str, operation):
+        deadline = _Deadline(url, seconds)
+        token = _ATTEMPT.set(deadline)
+        try:
+            return operation(deadline)
+        finally:
+            _ATTEMPT.reset(token)
+
     def read_text(self, url: str) -> str:
-        data = self._with_retry(lambda: self._read(url, _MAX_SUM_BYTES), url)
+        data = self._with_retry(
+            lambda: self._within(
+                self._text_seconds, url, lambda d: self._read(url, _MAX_SUM_BYTES, d)
+            ),
+            url,
+        )
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise GeoFetchError(f"sha256sum asset is not UTF-8: {_safe_url(url)}") from exc
 
     def download(self, url: str, dest: Path) -> None:
-        self._with_retry(lambda: self._download_once(url, dest), url)
+        self._with_retry(
+            lambda: self._within(
+                self._download_seconds, url, lambda d: self._download_once(url, dest, d)
+            ),
+            url,
+        )
 
-    def _download_once(self, url: str, dest: Path) -> None:
+    def _download_once(self, url: str, dest: Path, deadline: _Deadline) -> None:
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             response = self._opener.open(request, timeout=120)
@@ -404,9 +484,7 @@ class UrlTransport:
                 validate_redirect(response.geturl())
                 written = 0
                 with dest.open("wb") as handle:
-                    for chunk in _body_chunks(
-                        response, url, 1024 * 1024, self._download_seconds
-                    ):
+                    for chunk in _body_chunks(response, 1024 * 1024, deadline):
                         written += len(chunk)
                         if written > _MAX_DATASET_BYTES:
                             raise GeoFetchError(
@@ -425,7 +503,7 @@ class UrlTransport:
                 f"download interrupted for {_safe_url(url)}: {exc}"
             ) from exc
 
-    def _read(self, url: str, limit: int) -> bytes:
+    def _read(self, url: str, limit: int, deadline: _Deadline) -> bytes:
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             response = self._opener.open(request, timeout=60)
@@ -437,7 +515,7 @@ class UrlTransport:
             with response:
                 validate_redirect(response.geturl())
                 data = bytearray()
-                for chunk in _body_chunks(response, url, limit + 1, self._text_seconds):
+                for chunk in _body_chunks(response, limit + 1, deadline):
                     data += chunk
                     if len(data) > limit:
                         break
