@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ipaddress
 import random
+import string
 import unittest
 
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset, parse_geoip_list
 from tests.dat_encode import (
     encode_geoip_list,
+    encode_geosite_list,
     length_field,
     varint_field,
 )
@@ -132,6 +134,180 @@ class HostnameShapeTest(unittest.TestCase):
                 with self.assertRaises(GeoDataError) as caught:
                     dataset.lookup_domain(value)
                 self.assertNotIn("example.com", str(caught.exception))
+
+    def test_stray_punctuation_is_an_error_not_a_clean_result(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "example.com"}]}]
+            )
+        )
+        self.assertEqual(dataset.lookup_domain("example.com"), ["ADS"])
+        for value in (
+            "example.com,",
+            "example.com;",
+            '"example.com"',
+            "'example.com'",
+            "<example.com>",
+            "(example.com)",
+            "[example.com]",
+            "*.example.com",
+            "example.com%00",
+            "example.com|x",
+            "example.com\x00",
+            "exam\x7fple.com",
+            # Fullwidth comma, which IDNA folds to ",".
+            "example.com\uff0c",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(GeoDataError) as caught:
+                    dataset.lookup_domain(value)
+                self.assertNotIn("example.com", str(caught.exception))
+
+    def test_non_ascii_punctuation_is_an_error_not_a_clean_result(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "example.com"}]}]
+            )
+        )
+        for value in (
+            "\u201cexample.com\u201d",  # smart double quotes
+            "\u2018example.com\u2019",  # smart single quotes
+            "\u00abexample.com\u00bb",  # guillemets
+            "\u300cexample.com\u300d",  # corner brackets
+            "example.com\u3001",  # ideographic comma
+            "example.com\u2026",  # ellipsis
+            "example.com\u2024",  # one dot leader
+            "example.com\u2014",  # em dash
+            "exam\u2010ple.com",  # typographic hyphen
+            "\u200eexample.com",  # left-to-right mark
+            "example.com\u202c",  # pop directional formatting
+            "example.com\u2069",  # pop directional isolate
+            "example.com\u0085x",  # C1 control
+            "example.com\u009f",
+        ):
+            with self.subTest(value=ascii(value)):
+                with self.assertRaises(GeoDataError) as caught:
+                    dataset.lookup_domain(value)
+                self.assertNotIn("example.com", str(caught.exception))
+
+    def test_punctuation_that_idna_allows_is_still_looked_up(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        for value in (
+            "l\u00b7l.cat",  # Catalan middle dot
+            "\u05d0\u05f3.example",  # Hebrew geresh
+            "\u05d0\u05f4\u05d1.example",  # Hebrew gershayim
+            "\u30a2\u30fb\u30a4.jp",  # katakana middle dot
+            "\uff71\uff65\uff72.jp",  # its halfwidth form
+            "\u0f40\u0f0b\u0f41.example",  # Tibetan tsheg
+            "a\uff0db\uff3fc.example",  # fullwidth hyphen and low line
+            "\u2603.net",  # symbol names are registered and resolve
+        ):
+            with self.subTest(value=ascii(value)):
+                self.assertEqual(dataset.lookup_domain(value), [])
+
+    def test_right_to_left_label_with_a_digit_or_vowel_mark_matches(self) -> None:
+        labels = (
+            "\u05d01",  # Hebrew letter, then a digit
+            "1\u05d0",
+            "\u05d0\u05b8",  # ends in a vowel point
+            "\u0627\u0664",  # Arabic letter, Arabic-Indic digit
+        )
+        for label in labels:
+            listed = "xn--" + label.encode("punycode").decode("ascii") + ".example"
+            unicode_name = f"{label}.example"
+            for rule, query in ((listed, unicode_name), (unicode_name, listed)):
+                with self.subTest(rule=ascii(rule), query=ascii(query)):
+                    dataset = GeoDataset.from_bytes(
+                        b"",
+                        encode_geosite_list(
+                            [{"code": "ADS", "domains": [{"domain_type": 2, "value": rule}]}]
+                        ),
+                    )
+                    self.assertEqual(dataset.lookup_domain(query), ["ADS"])
+
+    def test_invisible_characters_do_not_hide_a_listed_domain(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {
+                        "code": "ADS",
+                        "domains": [
+                            {"domain_type": 2, "value": "xn--zca.example"},  # \u00df
+                            {"domain_type": 2, "value": "xn--4db.example"},  # \u05d0
+                        ],
+                    }
+                ]
+            ),
+        )
+        for char in ("\u00ad", "\u034f", "\u200b", "\u2060", "\ufe0f", "\ufeff", "\U000e0100"):
+            for letter in ("\u00df", "\u05d0"):
+                with self.subTest(value=ascii(letter + char)):
+                    self.assertEqual(
+                        dataset.lookup_domain(f"{letter}{char}.example"), ["ADS"]
+                    )
+
+    def test_a_name_with_no_valid_labels_is_an_error_not_a_clean_result(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "evil.com"}]}]
+            )
+        )
+        for value in (
+            "evil..com",
+            "ads..evil.com",
+            "evil\u3002\u3002com",
+            "evil.\u00ad.com",
+            ".",
+            "..",
+            "\u00ad",
+            # No IDNA form: private use, a replacement character, a character
+            # that maps to a dot, and a label too long once encoded.
+            "\ue000.evil.com",
+            "\ufffd.evil.com",
+            "\u2488.evil.com",
+            "\u00fc" * 70 + ".evil.com",
+        ):
+            with self.subTest(value=ascii(value)):
+                with self.assertRaisesRegex(GeoDataError, "invalid domain"):
+                    dataset.lookup_domain(value)
+
+    def test_leading_or_trailing_dots_and_invisible_characters_still_match(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 3, "value": "evil.com"}]}]
+            )
+        )
+        for value in (
+            ".evil.com",
+            "evil.com..",
+            "evil.com.\u00ad",
+            "evil.com\u3002\ufeff",
+        ):
+            with self.subTest(value=ascii(value)):
+                self.assertEqual(dataset.lookup_domain(value), ["ADS"])
+
+    def test_a_leading_invisible_label_does_not_hide_a_parent_domain(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "m\u00fcnchen.de"}]}]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("\u3164.m\u00fcnchen.de"), ["ADS"])
+
+    def test_every_other_ascii_character_is_rejected(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        allowed = set(string.ascii_letters + string.digits + ".-_")
+        for code in range(128):
+            char = chr(code)
+            value = f"a{char}b.test"
+            with self.subTest(code=code):
+                if char in allowed:
+                    self.assertEqual(dataset.lookup_domain(value), [])
+                else:
+                    with self.assertRaises(GeoDataError):
+                        dataset.lookup_domain(value)
 
     def test_unusual_hostnames_are_still_looked_up(self) -> None:
         dataset = GeoDataset.from_bytes(b"", b"")

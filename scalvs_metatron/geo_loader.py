@@ -12,6 +12,7 @@ after the operator turns the feature on.
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import re
 import unicodedata
 from pathlib import Path
@@ -33,9 +34,20 @@ _V4_MAPPED_PREFIX = b"\x00" * 10 + b"\xff\xff"
 # IDNA treats these like ".". Left alone, a trailing one survives conversion as
 # a trailing dot and the name no longer matches its full or root-domain rules.
 _IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
-# No hostname contains these. A URL, host:port, or e-mail address would match
-# nothing, which reads the same as a clean domain.
-_NOT_IN_HOSTNAME = re.compile(r"[\s/\\:@?#]")
+# No hostname contains whitespace, or ASCII other than letters, digits, ".",
+# "-" and "_". A URL, host:port, e-mail address, or a name still wearing quotes,
+# brackets, or a trailing comma would match nothing, which reads the same as a
+# clean domain.
+_NOT_IN_HOSTNAME = re.compile(r"\s|(?![A-Za-z0-9._-])[\x00-\x7f]")
+# The same holds outside ASCII for quotes, brackets, dashes, and other
+# punctuation, for C1 controls, and for the directional marks that come along
+# with pasted text. IDNA conversion would fold them into a name no rule lists.
+_BIDI_CONTROLS = frozenset(
+    map(chr, (0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+)
+# The punctuation IDNA 2008 does allow in a label, outright or in context.
+_IDNA_PUNCTUATION = frozenset("\u00b7\u05f3\u05f4\u0f0b\u30fb")
+_HOSTNAME_PUNCTUATION = re.compile(r"[A-Za-z0-9_-]")
 # IDNA 2003 (Python's "idna" codec) maps these away: "fa\u00df.de" becomes
 # "fass.de", a different registered name. Browsers follow IDNA 2008 / UTS 46
 # non-transitional processing and keep them, giving "xn--fa-hia.de".
@@ -45,9 +57,13 @@ _DEVIATION_SPLIT = re.compile("([\u00df\u03c2\u200c\u200d])")
 # (squared CJK, modifier letters) unmapped, and its nameprep lowercases
 # Cherokee where UTS 46 folds it to uppercase. Labels are therefore mapped
 # first with the current Unicode database. UTS 46 also drops these, which
-# neither NFKC nor case folding removes.
+# neither NFKC nor case folding removes. Soft hyphens, variation selectors and
+# the like are listed too: not every label goes through the codec, which would
+# otherwise remove them.
 _IDNA_IGNORED = dict.fromkeys(
     [
+        0x00AD, 0x034F, 0x1806, *range(0x180B, 0x180E), 0x200B, 0x2060,
+        *range(0xFE00, 0xFE10), 0xFEFF, *range(0xE0100, 0xE01F0),
         0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x180F, 0x3164, 0xFFA0,
         *range(0x2061, 0x2065), *range(0x206A, 0x2070),
         *range(0x1BCA0, 0x1BCA4), *range(0x1D173, 0x1D17B),
@@ -395,7 +411,34 @@ def _lower(value: str) -> str:
 
 
 def _normalize_domain(value: str) -> str:
-    return _lower(value.strip()).translate(_IDNA_DOTS).strip(".")
+    text = _lower(value.strip()).translate(_IDNA_DOTS).lstrip(".")
+    # An invisible character after a trailing dot must not keep the dot.
+    end = len(text)
+    while end and (text[end - 1] == "." or ord(text[end - 1]) in _IDNA_IGNORED):
+        end -= 1
+    return text[:end]
+
+
+def _is_invisible(label: str) -> bool:
+    return bool(label) and not label.translate(_IDNA_IGNORED)
+
+
+def _has_stray_character(text: str) -> bool:
+    """Whether a name holds non-ASCII text that cannot be part of a hostname."""
+    for char in text:
+        if char.isascii():
+            continue
+        category = unicodedata.category(char)
+        if char in _BIDI_CONTROLS or category == "Cc":
+            return True
+        if category.startswith("P"):
+            # Fullwidth and halfwidth forms of usable characters are fine.
+            folded = unicodedata.normalize("NFKC", char)
+            if folded not in _IDNA_PUNCTUATION and not (
+                _HOSTNAME_PUNCTUATION.fullmatch(folded)
+            ):
+                return True
+    return False
 
 
 def _ascii_domain(value: str) -> str:
@@ -420,7 +463,9 @@ def _uts46_map(label: str) -> str:
 
 
 def _ascii_label(label: str) -> str:
-    if label.isascii():
+    # An invisible label is kept, not dropped from the name, and must not stop
+    # the other labels from being converted.
+    if label.isascii() or _is_invisible(label):
         return label
     mapped = _uts46_map(_lower(label))
     if not mapped or "." in mapped:
@@ -428,10 +473,16 @@ def _ascii_label(label: str) -> str:
         raise UnicodeError("label maps to an invalid label")
     if mapped.isascii():
         return mapped
-    if _IDNA_DEVIATIONS.isdisjoint(mapped) and mapped.lower() == mapped:
+    right_to_left = any(unicodedata.bidirectional(c) in ("R", "AL") for c in mapped)
+    if (
+        not right_to_left
+        and _IDNA_DEVIATIONS.isdisjoint(mapped)
+        and mapped.lower() == mapped
+    ):
         return mapped.encode("idna").decode("ascii")
     # Encode the label as IDNA 2008 does: the codec would map a deviation
-    # character away or lowercase a character UTS 46 keeps in uppercase.
+    # character away, lowercase a character UTS 46 keeps in uppercase, or reject
+    # a right-to-left label that starts or ends with a digit or a vowel mark.
     encoded = "xn--" + mapped.encode("punycode").decode("ascii")
     if len(encoded) > _MAX_LABEL_LENGTH:
         raise UnicodeError("label too long")
@@ -503,17 +554,27 @@ class _DomainIndex:
 
     def lookup(self, domain: str) -> list[str]:
         raw = _normalize_domain(domain)
-        if not raw:
-            return []
         if len(raw) > _MAX_RAW_DOMAIN_LENGTH:
             raise GeoDataError("domain is too long")
         ascii_domain = _ascii_domain(raw)
         if len(ascii_domain) > _MAX_DOMAIN_LENGTH:
             raise GeoDataError("domain is too long")
-        if _NOT_IN_HOSTNAME.search(ascii_domain):
+        labels = ascii_domain.split(".")
+        # Leading invisible labels still leave the parent domain to match. Past
+        # them, a label still outside ASCII has no IDNA form, and an empty one
+        # (also in a name of only dots) makes this no name at all.
+        named = list(itertools.dropwhile(_is_invisible, labels))
+        if (
+            not named
+            or not all(label and label.isascii() for label in named)
+            or _NOT_IN_HOSTNAME.search(ascii_domain)
+            or _has_stray_character(raw)
+        ):
             # The value is not echoed: a URL can carry a password or token.
             raise GeoDataError(
-                "invalid domain: give a hostname without a scheme, port, or path"
+                "invalid domain: give a bare hostname without a scheme, port, "
+                "path, empty labels, or punctuation such as quotes, brackets, or "
+                "commas"
             )
         seen: set[int] = set()
 
@@ -522,7 +583,6 @@ class _DomainIndex:
 
         for index in self._full.get(ascii_domain, ()):
             add(index)
-        labels = ascii_domain.split(".")
         for start in range(len(labels)):
             suffix = ".".join(labels[start:])
             for index in self._root.get(suffix, ()):

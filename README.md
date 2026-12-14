@@ -42,6 +42,8 @@ python -m scalvs_metatron settings
 `--geo-routing` and `--no-geo-routing` on `annotate` and `policy` do the same
 without writing the settings file. A process flag wins over the environment.
 A settings file over 1 MiB is refused unread.
+Saving the toggle only replaces a regular file: a settings path that is a
+directory, FIFO or device such as `/dev/null` is an error and is left alone.
 
 Environment variables (an empty value counts as unset):
 
@@ -55,6 +57,10 @@ Environment variables (an empty value counts as unset):
 
 An empty path argument (`--config ""`, `--lock ""`, `--dest ""`) is a usage
 error with exit 2. It never falls back to the default.
+A blank `--ip` or `--domain` (for example from an unset shell variable) is also
+a usage error with exit 2, even while geo routing is off, so it never reads as
+a lookup that matched nothing. Blank `ip` or `domain` fields inside `--input`
+records are unchanged.
 
 `settings --json` (alone or with `--geo-routing on|off`) prints the toggle as
 one JSON object on one line: `saved`, `effective`, `source` and `config`, the
@@ -104,13 +110,20 @@ cap `fetch` applies to downloads) is refused before it is read into memory.
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
 and stops without keeping a bad file if either hash differs. A closed output
 pipe (`fetch | head -1`) only drops the progress lines; both datasets are still
-fetched. See `THIRD_PARTY_NOTICES` for attribution.
+fetched. If a dataset path in the destination is a FIFO or device (or a link to
+one), `fetch` stops with an error and leaves it alone. A fetch that is killed outright can leave a hidden `.partial` staging
+file; a later fetch into the same directory removes it once it is a day old.
+See `THIRD_PARTY_NOTICES` for attribution.
 
 Annotate or evaluate many records at once with JSON Lines, one object per line
 with optional `ip` and `domain` keys. The datasets load once. A bad line is
 reported on stderr with its line number, the other lines still run, and the
 exit code is 1. `ip` and `domain` must be strings, and `domain` must be a bare
-hostname: a URL or `host:port` is an error, not an empty match. A line longer
+hostname: a URL, `host:port`, or a name with stray punctuation (quotes,
+brackets, a trailing comma, `*.`, a NUL byte, typographic quotes or dashes, an
+invisible text-direction mark), an empty label (`a..com`, `.`), or a name with no
+IDNA form is an error, not an empty match. Internationalized
+names are accepted. A line longer
 than 1 MiB is a bad line too, and is never held in memory whole. Each result is
 written as soon as its line is read, so another process can keep the pipe open
 and send records one at a time.

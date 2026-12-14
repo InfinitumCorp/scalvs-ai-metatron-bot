@@ -26,6 +26,7 @@ from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
 from scalvs_metatron.paths import (
     geo_data_dir,
     geo_lock_path,
+    path_argument,
     retry_while_locked,
     stat_or_none,
 )
@@ -51,6 +52,11 @@ _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
 _REPLACE_TIMEOUT_SECONDS = 10.0
 _RETRY_DELAYS_SECONDS = (2.0, 5.0)
+# Exactly the staging names fetch_datasets creates; nothing else is removed.
+_STAGING_NAME = re.compile(r"\.(?:geoip|geosite)\.dat\.[0-9]+\.[0-9a-f]{32}\.partial")
+# A download in progress keeps its file's mtime fresh (the socket times out
+# after minutes of silence), so a day-old staging file has no writer left.
+_STALE_STAGING_SECONDS = 24 * 60 * 60
 
 
 def _transient_replace_error(exc: OSError) -> bool:
@@ -139,6 +145,27 @@ def sha256_file(path: Path) -> str:
         return digest.hexdigest()
 
     return retry_while_locked(read)
+
+
+def _remove_stale_staging(dest_dir: Path) -> None:
+    """Delete staging files left by a fetch that was killed outright.
+
+    Ctrl-C and errors clean up after themselves, but SIGKILL, SIGTERM or a
+    power cut cannot, and every such run would leave another dataset-sized
+    file behind. Best effort: a failure here must not stop the fetch.
+    """
+    cutoff = time.time() - _STALE_STAGING_SECONDS
+    try:
+        candidates = [p for p in dest_dir.iterdir() if _STAGING_NAME.fullmatch(p.name)]
+    except OSError:
+        return
+    for path in candidates:
+        try:
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            continue
 
 
 def _safe_url(url: str) -> str:
@@ -396,6 +423,7 @@ def fetch_datasets(
         dest_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise GeoFetchError(f"destination directory cannot be created: {dest_dir}") from exc
+    _remove_stale_staging(dest_dir)
     written: list[Path] = []
     for entry in lock["datasets"]:
         official_text = client.read_text(entry["sha256_url"])
@@ -415,6 +443,14 @@ def fetch_datasets(
                 existing_digest = sha256_file(target)
         except OSError as exc:
             raise GeoFetchError(f"existing {save_as} cannot be read: {exc}") from exc
+        # The rename below would destroy a device node or FIFO (as root, even
+        # /dev/null). A directory makes the rename itself fail.
+        if info is not None and not (
+            stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
+        ):
+            raise GeoFetchError(
+                f"{save_as} is not a regular file and was left alone: {target}"
+            )
         if existing_digest == expected:
             _report(f"verified existing {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
             written.append(target)
@@ -468,14 +504,17 @@ def main(
             "data directory. Official .sha256sum assets are checked first."
         ),
     )
-    parser.add_argument("--lock", type=Path, default=geo_lock_path())
-    parser.add_argument("--dest", type=Path, default=geo_data_dir())
+    parser.add_argument("--lock", type=path_argument, default=geo_lock_path())
+    parser.add_argument("--dest", type=path_argument, default=geo_data_dir())
     args = parser.parse_args(argv)
     try:
         fetch_datasets(args.lock, args.dest, transport=transport)
     except GeoFetchError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     return 0
 
 
