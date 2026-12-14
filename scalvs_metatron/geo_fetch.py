@@ -443,6 +443,14 @@ def fetch_datasets(
                 existing_digest = sha256_file(target)
         except OSError as exc:
             raise GeoFetchError(f"existing {save_as} cannot be read: {exc}") from exc
+        # The rename below would destroy a device node or FIFO (as root, even
+        # /dev/null). A directory makes the rename itself fail.
+        if info is not None and not (
+            stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
+        ):
+            raise GeoFetchError(
+                f"{save_as} is not a regular file and was left alone: {target}"
+            )
         if existing_digest == expected:
             _report(f"verified existing {save_as} sha256 {expected} ({entry['asset']} {entry['tag']})")
             written.append(target)
