@@ -438,7 +438,11 @@ def validate_redirect(url: str) -> None:
 class _GuardRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_redirect(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # urllib reads the whole redirect body into memory before following,
+        # with no size limit. Nothing uses it, so drop it unread.
+        fp.close()
+        return request
 
 
 class UrlTransport:
