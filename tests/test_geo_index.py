@@ -247,6 +247,55 @@ class HostnameShapeTest(unittest.TestCase):
                         dataset.lookup_domain(f"{letter}{char}.example"), ["ADS"]
                     )
 
+    def test_a_name_with_no_valid_labels_is_an_error_not_a_clean_result(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "evil.com"}]}]
+            )
+        )
+        for value in (
+            "evil..com",
+            "ads..evil.com",
+            "evil\u3002\u3002com",
+            "evil.\u00ad.com",
+            ".",
+            "..",
+            "\u00ad",
+            # No IDNA form: private use, a replacement character, a character
+            # that maps to a dot, and a label too long once encoded.
+            "\ue000.evil.com",
+            "\ufffd.evil.com",
+            "\u2488.evil.com",
+            "\u00fc" * 70 + ".evil.com",
+        ):
+            with self.subTest(value=ascii(value)):
+                with self.assertRaisesRegex(GeoDataError, "invalid domain"):
+                    dataset.lookup_domain(value)
+
+    def test_leading_or_trailing_dots_and_invisible_characters_still_match(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 3, "value": "evil.com"}]}]
+            )
+        )
+        for value in (
+            ".evil.com",
+            "evil.com..",
+            "evil.com.\u00ad",
+            "evil.com\u3002\ufeff",
+        ):
+            with self.subTest(value=ascii(value)):
+                self.assertEqual(dataset.lookup_domain(value), ["ADS"])
+
+    def test_a_leading_invisible_label_does_not_hide_a_parent_domain(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "m\u00fcnchen.de"}]}]
+            ),
+        )
+        self.assertEqual(dataset.lookup_domain("\u3164.m\u00fcnchen.de"), ["ADS"])
+
     def test_every_other_ascii_character_is_rejected(self) -> None:
         dataset = GeoDataset.from_bytes(b"", b"")
         allowed = set(string.ascii_letters + string.digits + ".-_")

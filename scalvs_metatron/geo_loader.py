@@ -12,6 +12,7 @@ after the operator turns the feature on.
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import re
 import unicodedata
 from pathlib import Path
@@ -410,7 +411,16 @@ def _lower(value: str) -> str:
 
 
 def _normalize_domain(value: str) -> str:
-    return _lower(value.strip()).translate(_IDNA_DOTS).strip(".")
+    text = _lower(value.strip()).translate(_IDNA_DOTS).lstrip(".")
+    # An invisible character after a trailing dot must not keep the dot.
+    end = len(text)
+    while end and (text[end - 1] == "." or ord(text[end - 1]) in _IDNA_IGNORED):
+        end -= 1
+    return text[:end]
+
+
+def _is_invisible(label: str) -> bool:
+    return bool(label) and not label.translate(_IDNA_IGNORED)
 
 
 def _has_stray_character(text: str) -> bool:
@@ -453,7 +463,9 @@ def _uts46_map(label: str) -> str:
 
 
 def _ascii_label(label: str) -> str:
-    if label.isascii():
+    # An invisible label is kept, not dropped from the name, and must not stop
+    # the other labels from being converted.
+    if label.isascii() or _is_invisible(label):
         return label
     mapped = _uts46_map(_lower(label))
     if not mapped or "." in mapped:
@@ -542,18 +554,27 @@ class _DomainIndex:
 
     def lookup(self, domain: str) -> list[str]:
         raw = _normalize_domain(domain)
-        if not raw:
-            return []
         if len(raw) > _MAX_RAW_DOMAIN_LENGTH:
             raise GeoDataError("domain is too long")
         ascii_domain = _ascii_domain(raw)
         if len(ascii_domain) > _MAX_DOMAIN_LENGTH:
             raise GeoDataError("domain is too long")
-        if _NOT_IN_HOSTNAME.search(ascii_domain) or _has_stray_character(raw):
+        labels = ascii_domain.split(".")
+        # Leading invisible labels still leave the parent domain to match. Past
+        # them, a label still outside ASCII has no IDNA form, and an empty one
+        # (also in a name of only dots) makes this no name at all.
+        named = list(itertools.dropwhile(_is_invisible, labels))
+        if (
+            not named
+            or not all(label and label.isascii() for label in named)
+            or _NOT_IN_HOSTNAME.search(ascii_domain)
+            or _has_stray_character(raw)
+        ):
             # The value is not echoed: a URL can carry a password or token.
             raise GeoDataError(
                 "invalid domain: give a bare hostname without a scheme, port, "
-                "path, or punctuation such as quotes, brackets, or commas"
+                "path, empty labels, or punctuation such as quotes, brackets, or "
+                "commas"
             )
         seen: set[int] = set()
 
@@ -562,7 +583,6 @@ class _DomainIndex:
 
         for index in self._full.get(ascii_domain, ()):
             add(index)
-        labels = ascii_domain.split(".")
         for start in range(len(labels)):
             suffix = ".".join(labels[start:])
             for index in self._root.get(suffix, ()):
