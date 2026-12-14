@@ -10,6 +10,7 @@ import argparse
 import errno
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 
 from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
@@ -52,6 +54,10 @@ _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
 _REPLACE_TIMEOUT_SECONDS = 10.0
 _RETRY_DELAYS_SECONDS = (2.0, 5.0)
+# The socket timeout only catches silence; these bound a server that trickles.
+# 30 minutes still lets a dataset at the size cap arrive at about 37 KiB/s.
+_DOWNLOAD_DEADLINE_SECONDS = 30 * 60.0
+_TEXT_DEADLINE_SECONDS = 120.0
 # Exactly the staging names fetch_datasets creates; nothing else is removed.
 _STAGING_NAME = re.compile(r"\.(?:geoip|geosite)\.dat\.[0-9]+\.[0-9a-f]{32}\.partial")
 # A download in progress keeps its file's mtime fresh (the socket times out
@@ -115,6 +121,85 @@ def _require_complete(response, url: str) -> None:
         ) from http.client.IncompleteRead(b"", remaining)
 
 
+class _Deadline:
+    """Total time one attempt may take, redirects and headers included."""
+
+    def __init__(self, url: str, seconds: float) -> None:
+        self.url = url
+        self.seconds = seconds
+        self.expires = time.monotonic() + seconds
+
+    def check(self) -> None:
+        # No cause on the error, so it is not retried.
+        if time.monotonic() > self.expires:
+            raise GeoFetchError(
+                f"download took longer than {self.seconds:g}s for {_safe_url(self.url)}"
+            )
+
+
+# The running attempt's deadline, for responses that urllib creates itself.
+_ATTEMPT: ContextVar[_Deadline | None] = ContextVar("_ATTEMPT", default=None)
+
+
+class _DeadlineRaw(io.RawIOBase):
+    """Checks the clock before every receive from the socket."""
+
+    def __init__(self, raw, deadline: _Deadline) -> None:
+        self._raw = raw
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer):
+        self._deadline.check()
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        try:
+            self._raw.close()
+        finally:
+            super().close()
+
+
+class _DeadlineResponse(http.client.HTTPResponse):
+    """A server can trickle the headers too, so bound every read, not the body.
+
+    One ``readline`` or ``read1`` may receive many times; wrapping the socket
+    reader is the only place that sees each of them.
+    """
+
+    def __init__(self, sock, *args, **kwargs) -> None:
+        super().__init__(sock, *args, **kwargs)
+        deadline = _ATTEMPT.get()
+        if deadline is not None:
+            self.fp = io.BufferedReader(_DeadlineRaw(self.fp.detach(), deadline))
+
+
+class _DeadlineConnection(http.client.HTTPSConnection):
+    response_class = _DeadlineResponse
+
+
+class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        # No context argument: the default one verifies certificate and host.
+        return self.do_open(_DeadlineConnection, req)
+
+
+def _body_chunks(response, size: int, deadline: _Deadline):
+    """Yield the body as it arrives, giving up at the deadline.
+
+    ``read(n)`` waits until ``n`` bytes are in, so a trickling server would
+    never let the clock be checked; ``read1`` returns what one receive gave.
+    """
+    while True:
+        chunk = response.read1(size)
+        if not chunk:
+            return
+        yield chunk
+        deadline.check()
+
+
 def _report(line: str) -> None:
     """Print one progress line. A closed stdout must not stop the fetch.
 
@@ -145,6 +230,21 @@ def sha256_file(path: Path) -> str:
         return digest.hexdigest()
 
     return retry_while_locked(read)
+
+
+def _flush_to_disk(path: Path) -> None:
+    """fsync a finished download so the rename cannot outlive its contents.
+
+    Without it, a power cut after the rename can leave a truncated or empty
+    dataset where a complete one (old or new) should be.
+    """
+
+    def flush() -> None:
+        # Windows only flushes a handle that is open for writing.
+        with path.open("r+b") as handle:
+            os.fsync(handle.fileno())
+
+    retry_while_locked(flush)
 
 
 def _remove_stale_staging(dest_dir: Path) -> None:
@@ -321,9 +421,11 @@ class UrlTransport:
     """HTTPS transport that only follows GitHub release asset hosts."""
 
     _retry_delays: tuple[float, ...] = _RETRY_DELAYS_SECONDS
+    _download_seconds: float = _DOWNLOAD_DEADLINE_SECONDS
+    _text_seconds: float = _TEXT_DEADLINE_SECONDS
 
     def __init__(self, retry_delays: tuple[float, ...] | None = None) -> None:
-        self._opener = urllib.request.build_opener(_GuardRedirect)
+        self._opener = urllib.request.build_opener(_GuardRedirect, _DeadlineHTTPSHandler)
         if retry_delays is not None:
             self._retry_delays = retry_delays
 
@@ -341,17 +443,35 @@ class UrlTransport:
                 time.sleep(delay)
         return operation()
 
+    def _within(self, seconds: float, url: str, operation):
+        deadline = _Deadline(url, seconds)
+        token = _ATTEMPT.set(deadline)
+        try:
+            return operation(deadline)
+        finally:
+            _ATTEMPT.reset(token)
+
     def read_text(self, url: str) -> str:
-        data = self._with_retry(lambda: self._read(url, _MAX_SUM_BYTES), url)
+        data = self._with_retry(
+            lambda: self._within(
+                self._text_seconds, url, lambda d: self._read(url, _MAX_SUM_BYTES, d)
+            ),
+            url,
+        )
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise GeoFetchError(f"sha256sum asset is not UTF-8: {_safe_url(url)}") from exc
 
     def download(self, url: str, dest: Path) -> None:
-        self._with_retry(lambda: self._download_once(url, dest), url)
+        self._with_retry(
+            lambda: self._within(
+                self._download_seconds, url, lambda d: self._download_once(url, dest, d)
+            ),
+            url,
+        )
 
-    def _download_once(self, url: str, dest: Path) -> None:
+    def _download_once(self, url: str, dest: Path, deadline: _Deadline) -> None:
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             response = self._opener.open(request, timeout=120)
@@ -364,10 +484,7 @@ class UrlTransport:
                 validate_redirect(response.geturl())
                 written = 0
                 with dest.open("wb") as handle:
-                    while True:
-                        chunk = response.read(1024 * 1024)
-                        if not chunk:
-                            break
+                    for chunk in _body_chunks(response, 1024 * 1024, deadline):
                         written += len(chunk)
                         if written > _MAX_DATASET_BYTES:
                             raise GeoFetchError(
@@ -386,7 +503,7 @@ class UrlTransport:
                 f"download interrupted for {_safe_url(url)}: {exc}"
             ) from exc
 
-    def _read(self, url: str, limit: int) -> bytes:
+    def _read(self, url: str, limit: int, deadline: _Deadline) -> bytes:
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             response = self._opener.open(request, timeout=60)
@@ -397,7 +514,11 @@ class UrlTransport:
         try:
             with response:
                 validate_redirect(response.geturl())
-                data = response.read(limit + 1)
+                data = bytearray()
+                for chunk in _body_chunks(response, limit + 1, deadline):
+                    data += chunk
+                    if len(data) > limit:
+                        break
                 if len(data) <= limit:
                     _require_complete(response, url)
         except GeoFetchError:
@@ -408,7 +529,7 @@ class UrlTransport:
             ) from exc
         if len(data) > limit:
             raise GeoFetchError(f"response exceeded {limit} bytes for {_safe_url(url)}")
-        return data
+        return bytes(data)
 
 
 def fetch_datasets(
@@ -474,6 +595,12 @@ def fetch_datasets(
                     f"checksum mismatch for {save_as}: downloaded sha256 {actual} "
                     f"does not match expected {expected}. partial file removed."
                 )
+            try:
+                _flush_to_disk(partial)
+            except OSError as exc:
+                raise GeoFetchError(
+                    f"downloaded {save_as} cannot be saved to disk: {exc}"
+                ) from exc
             try:
                 replace_with_retry(partial, target)
             except OSError as exc:

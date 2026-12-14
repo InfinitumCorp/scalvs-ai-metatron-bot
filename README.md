@@ -41,7 +41,8 @@ python -m scalvs_metatron settings
 `INFINITUM_GEO_ENABLED=on` or `off` overrides the saved toggle for one process.
 `--geo-routing` and `--no-geo-routing` on `annotate` and `policy` do the same
 without writing the settings file. A process flag wins over the environment.
-A settings file over 1 MiB is refused unread.
+A settings file over 1 MiB is refused unread, and a save that would grow the
+file past that limit is an error that leaves it unchanged.
 Saving the toggle only replaces a regular file: a settings path that is a
 directory, FIFO or device such as `/dev/null` is an error and is left alone.
 
@@ -108,10 +109,13 @@ lockfile over 1 MiB is refused unread, and a dataset file over 64 MiB (the same
 cap `fetch` applies to downloads) is refused before it is read into memory.
 
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
-and stops without keeping a bad file if either hash differs. A closed output
+and stops without keeping a bad file if either hash differs. A verified download
+is flushed to disk before it takes the dataset's name. A closed output
 pipe (`fetch | head -1`) only drops the progress lines; both datasets are still
-fetched. If a dataset path in the destination is a FIFO or device (or a link to
-one), `fetch` stops with an error and leaves it alone. A fetch that is killed outright can leave a hidden `.partial` staging
+fetched. A server that only trickles data is given up on: each download attempt
+may take at most 30 minutes (2 minutes for a `.sha256sum`), counting
+redirects and response headers. If a dataset path in the destination is a FIFO
+or device (or a link to one), `fetch` stops with an error and leaves it alone. A fetch that is killed outright can leave a hidden `.partial` staging
 file; a later fetch into the same directory removes it once it is a day old.
 See `THIRD_PARTY_NOTICES` for attribution.
 
