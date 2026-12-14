@@ -29,6 +29,8 @@ class StallingResponse(FakeResponse):
             return super().read(4)
         raise TimeoutError("The read operation timed out")
 
+    read1 = read  # the transport reads bodies as they arrive
+
 
 def _http_response(body: bytes, declared: int) -> http.client.HTTPResponse:
     """A real stdlib response whose connection closes after ``body``."""

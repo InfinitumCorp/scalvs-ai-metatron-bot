@@ -52,6 +52,10 @@ _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
 _REPLACE_TIMEOUT_SECONDS = 10.0
 _RETRY_DELAYS_SECONDS = (2.0, 5.0)
+# The socket timeout only catches silence; these bound a server that trickles.
+# 30 minutes still lets a dataset at the size cap arrive at about 37 KiB/s.
+_DOWNLOAD_DEADLINE_SECONDS = 30 * 60.0
+_TEXT_DEADLINE_SECONDS = 120.0
 # Exactly the staging names fetch_datasets creates; nothing else is removed.
 _STAGING_NAME = re.compile(r"\.(?:geoip|geosite)\.dat\.[0-9]+\.[0-9a-f]{32}\.partial")
 # A download in progress keeps its file's mtime fresh (the socket times out
@@ -113,6 +117,25 @@ def _require_complete(response, url: str) -> None:
         raise GeoFetchError(
             f"download interrupted for {_safe_url(url)}: {remaining} bytes missing"
         ) from http.client.IncompleteRead(b"", remaining)
+
+
+def _body_chunks(response, url: str, size: int, seconds: float):
+    """Yield the body as it arrives, giving up after ``seconds`` in total.
+
+    ``read(n)`` waits until ``n`` bytes are in, so a trickling server would
+    never let the clock be checked; ``read1`` returns what one receive gave.
+    A deadline error has no cause, so it is not retried.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        chunk = response.read1(size)
+        if not chunk:
+            return
+        yield chunk
+        if time.monotonic() > deadline:
+            raise GeoFetchError(
+                f"download took longer than {seconds:g}s for {_safe_url(url)}"
+            )
 
 
 def _report(line: str) -> None:
@@ -336,6 +359,8 @@ class UrlTransport:
     """HTTPS transport that only follows GitHub release asset hosts."""
 
     _retry_delays: tuple[float, ...] = _RETRY_DELAYS_SECONDS
+    _download_seconds: float = _DOWNLOAD_DEADLINE_SECONDS
+    _text_seconds: float = _TEXT_DEADLINE_SECONDS
 
     def __init__(self, retry_delays: tuple[float, ...] | None = None) -> None:
         self._opener = urllib.request.build_opener(_GuardRedirect)
@@ -379,10 +404,9 @@ class UrlTransport:
                 validate_redirect(response.geturl())
                 written = 0
                 with dest.open("wb") as handle:
-                    while True:
-                        chunk = response.read(1024 * 1024)
-                        if not chunk:
-                            break
+                    for chunk in _body_chunks(
+                        response, url, 1024 * 1024, self._download_seconds
+                    ):
                         written += len(chunk)
                         if written > _MAX_DATASET_BYTES:
                             raise GeoFetchError(
@@ -412,7 +436,11 @@ class UrlTransport:
         try:
             with response:
                 validate_redirect(response.geturl())
-                data = response.read(limit + 1)
+                data = bytearray()
+                for chunk in _body_chunks(response, url, limit + 1, self._text_seconds):
+                    data += chunk
+                    if len(data) > limit:
+                        break
                 if len(data) <= limit:
                     _require_complete(response, url)
         except GeoFetchError:
@@ -423,7 +451,7 @@ class UrlTransport:
             ) from exc
         if len(data) > limit:
             raise GeoFetchError(f"response exceeded {limit} bytes for {_safe_url(url)}")
-        return data
+        return bytes(data)
 
 
 def fetch_datasets(
