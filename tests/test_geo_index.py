@@ -205,6 +205,48 @@ class HostnameShapeTest(unittest.TestCase):
             with self.subTest(value=ascii(value)):
                 self.assertEqual(dataset.lookup_domain(value), [])
 
+    def test_right_to_left_label_with_a_digit_or_vowel_mark_matches(self) -> None:
+        labels = (
+            "\u05d01",  # Hebrew letter, then a digit
+            "1\u05d0",
+            "\u05d0\u05b8",  # ends in a vowel point
+            "\u0627\u0664",  # Arabic letter, Arabic-Indic digit
+        )
+        for label in labels:
+            listed = "xn--" + label.encode("punycode").decode("ascii") + ".example"
+            unicode_name = f"{label}.example"
+            for rule, query in ((listed, unicode_name), (unicode_name, listed)):
+                with self.subTest(rule=ascii(rule), query=ascii(query)):
+                    dataset = GeoDataset.from_bytes(
+                        b"",
+                        encode_geosite_list(
+                            [{"code": "ADS", "domains": [{"domain_type": 2, "value": rule}]}]
+                        ),
+                    )
+                    self.assertEqual(dataset.lookup_domain(query), ["ADS"])
+
+    def test_invisible_characters_do_not_hide_a_listed_domain(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"",
+            encode_geosite_list(
+                [
+                    {
+                        "code": "ADS",
+                        "domains": [
+                            {"domain_type": 2, "value": "xn--zca.example"},  # \u00df
+                            {"domain_type": 2, "value": "xn--4db.example"},  # \u05d0
+                        ],
+                    }
+                ]
+            ),
+        )
+        for char in ("\u00ad", "\u034f", "\u200b", "\u2060", "\ufe0f", "\ufeff", "\U000e0100"):
+            for letter in ("\u00df", "\u05d0"):
+                with self.subTest(value=ascii(letter + char)):
+                    self.assertEqual(
+                        dataset.lookup_domain(f"{letter}{char}.example"), ["ADS"]
+                    )
+
     def test_every_other_ascii_character_is_rejected(self) -> None:
         dataset = GeoDataset.from_bytes(b"", b"")
         allowed = set(string.ascii_letters + string.digits + ".-_")

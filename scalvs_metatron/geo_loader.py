@@ -56,9 +56,13 @@ _DEVIATION_SPLIT = re.compile("([\u00df\u03c2\u200c\u200d])")
 # (squared CJK, modifier letters) unmapped, and its nameprep lowercases
 # Cherokee where UTS 46 folds it to uppercase. Labels are therefore mapped
 # first with the current Unicode database. UTS 46 also drops these, which
-# neither NFKC nor case folding removes.
+# neither NFKC nor case folding removes. Soft hyphens, variation selectors and
+# the like are listed too: not every label goes through the codec, which would
+# otherwise remove them.
 _IDNA_IGNORED = dict.fromkeys(
     [
+        0x00AD, 0x034F, 0x1806, *range(0x180B, 0x180E), 0x200B, 0x2060,
+        *range(0xFE00, 0xFE10), 0xFEFF, *range(0xE0100, 0xE01F0),
         0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x180F, 0x3164, 0xFFA0,
         *range(0x2061, 0x2065), *range(0x206A, 0x2070),
         *range(0x1BCA0, 0x1BCA4), *range(0x1D173, 0x1D17B),
@@ -457,10 +461,16 @@ def _ascii_label(label: str) -> str:
         raise UnicodeError("label maps to an invalid label")
     if mapped.isascii():
         return mapped
-    if _IDNA_DEVIATIONS.isdisjoint(mapped) and mapped.lower() == mapped:
+    right_to_left = any(unicodedata.bidirectional(c) in ("R", "AL") for c in mapped)
+    if (
+        not right_to_left
+        and _IDNA_DEVIATIONS.isdisjoint(mapped)
+        and mapped.lower() == mapped
+    ):
         return mapped.encode("idna").decode("ascii")
     # Encode the label as IDNA 2008 does: the codec would map a deviation
-    # character away or lowercase a character UTS 46 keeps in uppercase.
+    # character away, lowercase a character UTS 46 keeps in uppercase, or reject
+    # a right-to-left label that starts or ends with a digit or a vowel mark.
     encoded = "xn--" + mapped.encode("punycode").decode("ascii")
     if len(encoded) > _MAX_LABEL_LENGTH:
         raise UnicodeError("label too long")
