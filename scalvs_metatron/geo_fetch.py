@@ -147,6 +147,21 @@ def sha256_file(path: Path) -> str:
     return retry_while_locked(read)
 
 
+def _flush_to_disk(path: Path) -> None:
+    """fsync a finished download so the rename cannot outlive its contents.
+
+    Without it, a power cut after the rename can leave a truncated or empty
+    dataset where a complete one (old or new) should be.
+    """
+
+    def flush() -> None:
+        # Windows only flushes a handle that is open for writing.
+        with path.open("r+b") as handle:
+            os.fsync(handle.fileno())
+
+    retry_while_locked(flush)
+
+
 def _remove_stale_staging(dest_dir: Path) -> None:
     """Delete staging files left by a fetch that was killed outright.
 
@@ -474,6 +489,12 @@ def fetch_datasets(
                     f"checksum mismatch for {save_as}: downloaded sha256 {actual} "
                     f"does not match expected {expected}. partial file removed."
                 )
+            try:
+                _flush_to_disk(partial)
+            except OSError as exc:
+                raise GeoFetchError(
+                    f"downloaded {save_as} cannot be saved to disk: {exc}"
+                ) from exc
             try:
                 replace_with_retry(partial, target)
             except OSError as exc:

@@ -108,7 +108,8 @@ lockfile over 1 MiB is refused unread, and a dataset file over 64 MiB (the same
 cap `fetch` applies to downloads) is refused before it is read into memory.
 
 The script checks the official `.sha256sum` assets, then the downloaded bytes,
-and stops without keeping a bad file if either hash differs. A closed output
+and stops without keeping a bad file if either hash differs. A verified download
+is flushed to disk before it takes the dataset's name. A closed output
 pipe (`fetch | head -1`) only drops the progress lines; both datasets are still
 fetched. If a dataset path in the destination is a FIFO or device (or a link to
 one), `fetch` stops with an error and leaves it alone. A fetch that is killed outright can leave a hidden `.partial` staging
