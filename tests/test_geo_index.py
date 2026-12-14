@@ -163,6 +163,48 @@ class HostnameShapeTest(unittest.TestCase):
                     dataset.lookup_domain(value)
                 self.assertNotIn("example.com", str(caught.exception))
 
+    def test_non_ascii_punctuation_is_an_error_not_a_clean_result(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "example.com"}]}]
+            )
+        )
+        for value in (
+            "\u201cexample.com\u201d",  # smart double quotes
+            "\u2018example.com\u2019",  # smart single quotes
+            "\u00abexample.com\u00bb",  # guillemets
+            "\u300cexample.com\u300d",  # corner brackets
+            "example.com\u3001",  # ideographic comma
+            "example.com\u2026",  # ellipsis
+            "example.com\u2024",  # one dot leader
+            "example.com\u2014",  # em dash
+            "exam\u2010ple.com",  # typographic hyphen
+            "\u200eexample.com",  # left-to-right mark
+            "example.com\u202c",  # pop directional formatting
+            "example.com\u2069",  # pop directional isolate
+            "example.com\u0085x",  # C1 control
+            "example.com\u009f",
+        ):
+            with self.subTest(value=ascii(value)):
+                with self.assertRaises(GeoDataError) as caught:
+                    dataset.lookup_domain(value)
+                self.assertNotIn("example.com", str(caught.exception))
+
+    def test_punctuation_that_idna_allows_is_still_looked_up(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        for value in (
+            "l\u00b7l.cat",  # Catalan middle dot
+            "\u05d0\u05f3.example",  # Hebrew geresh
+            "\u05d0\u05f4\u05d1.example",  # Hebrew gershayim
+            "\u30a2\u30fb\u30a4.jp",  # katakana middle dot
+            "\uff71\uff65\uff72.jp",  # its halfwidth form
+            "\u0f40\u0f0b\u0f41.example",  # Tibetan tsheg
+            "a\uff0db\uff3fc.example",  # fullwidth hyphen and low line
+            "\u2603.net",  # symbol names are registered and resolve
+        ):
+            with self.subTest(value=ascii(value)):
+                self.assertEqual(dataset.lookup_domain(value), [])
+
     def test_every_other_ascii_character_is_rejected(self) -> None:
         dataset = GeoDataset.from_bytes(b"", b"")
         allowed = set(string.ascii_letters + string.digits + ".-_")

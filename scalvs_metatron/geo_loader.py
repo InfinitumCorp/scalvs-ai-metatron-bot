@@ -38,6 +38,15 @@ _IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
 # brackets, or a trailing comma would match nothing, which reads the same as a
 # clean domain.
 _NOT_IN_HOSTNAME = re.compile(r"\s|(?![A-Za-z0-9._-])[\x00-\x7f]")
+# The same holds outside ASCII for quotes, brackets, dashes, and other
+# punctuation, for C1 controls, and for the directional marks that come along
+# with pasted text. IDNA conversion would fold them into a name no rule lists.
+_BIDI_CONTROLS = frozenset(
+    map(chr, (0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+)
+# The punctuation IDNA 2008 does allow in a label, outright or in context.
+_IDNA_PUNCTUATION = frozenset("\u00b7\u05f3\u05f4\u0f0b\u30fb")
+_HOSTNAME_PUNCTUATION = re.compile(r"[A-Za-z0-9_-]")
 # IDNA 2003 (Python's "idna" codec) maps these away: "fa\u00df.de" becomes
 # "fass.de", a different registered name. Browsers follow IDNA 2008 / UTS 46
 # non-transitional processing and keep them, giving "xn--fa-hia.de".
@@ -400,6 +409,24 @@ def _normalize_domain(value: str) -> str:
     return _lower(value.strip()).translate(_IDNA_DOTS).strip(".")
 
 
+def _has_stray_character(text: str) -> bool:
+    """Whether a name holds non-ASCII text that cannot be part of a hostname."""
+    for char in text:
+        if char.isascii():
+            continue
+        category = unicodedata.category(char)
+        if char in _BIDI_CONTROLS or category == "Cc":
+            return True
+        if category.startswith("P"):
+            # Fullwidth and halfwidth forms of usable characters are fine.
+            folded = unicodedata.normalize("NFKC", char)
+            if folded not in _IDNA_PUNCTUATION and not (
+                _HOSTNAME_PUNCTUATION.fullmatch(folded)
+            ):
+                return True
+    return False
+
+
 def _ascii_domain(value: str) -> str:
     text = _normalize_domain(value)
     # The IDNA codec returns ASCII names unchanged (or fails, which also keeps
@@ -512,7 +539,7 @@ class _DomainIndex:
         ascii_domain = _ascii_domain(raw)
         if len(ascii_domain) > _MAX_DOMAIN_LENGTH:
             raise GeoDataError("domain is too long")
-        if _NOT_IN_HOSTNAME.search(ascii_domain):
+        if _NOT_IN_HOSTNAME.search(ascii_domain) or _has_stray_character(raw):
             # The value is not echoed: a URL can carry a password or token.
             raise GeoDataError(
                 "invalid domain: give a bare hostname without a scheme, port, "
