@@ -33,9 +33,11 @@ _V4_MAPPED_PREFIX = b"\x00" * 10 + b"\xff\xff"
 # IDNA treats these like ".". Left alone, a trailing one survives conversion as
 # a trailing dot and the name no longer matches its full or root-domain rules.
 _IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
-# No hostname contains these. A URL, host:port, or e-mail address would match
-# nothing, which reads the same as a clean domain.
-_NOT_IN_HOSTNAME = re.compile(r"[\s/\\:@?#]")
+# No hostname contains whitespace, or ASCII other than letters, digits, ".",
+# "-" and "_". A URL, host:port, e-mail address, or a name still wearing quotes,
+# brackets, or a trailing comma would match nothing, which reads the same as a
+# clean domain.
+_NOT_IN_HOSTNAME = re.compile(r"\s|(?![A-Za-z0-9._-])[\x00-\x7f]")
 # IDNA 2003 (Python's "idna" codec) maps these away: "fa\u00df.de" becomes
 # "fass.de", a different registered name. Browsers follow IDNA 2008 / UTS 46
 # non-transitional processing and keep them, giving "xn--fa-hia.de".
@@ -513,7 +515,8 @@ class _DomainIndex:
         if _NOT_IN_HOSTNAME.search(ascii_domain):
             # The value is not echoed: a URL can carry a password or token.
             raise GeoDataError(
-                "invalid domain: give a hostname without a scheme, port, or path"
+                "invalid domain: give a bare hostname without a scheme, port, "
+                "path, or punctuation such as quotes, brackets, or commas"
             )
         seen: set[int] = set()
 

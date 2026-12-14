@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ipaddress
 import random
+import string
 import unittest
 
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset, parse_geoip_list
 from tests.dat_encode import (
     encode_geoip_list,
+    encode_geosite_list,
     length_field,
     varint_field,
 )
@@ -132,6 +134,47 @@ class HostnameShapeTest(unittest.TestCase):
                 with self.assertRaises(GeoDataError) as caught:
                     dataset.lookup_domain(value)
                 self.assertNotIn("example.com", str(caught.exception))
+
+    def test_stray_punctuation_is_an_error_not_a_clean_result(self) -> None:
+        dataset = GeoDataset.from_bytes(
+            b"", encode_geosite_list(
+                [{"code": "ADS", "domains": [{"domain_type": 2, "value": "example.com"}]}]
+            )
+        )
+        self.assertEqual(dataset.lookup_domain("example.com"), ["ADS"])
+        for value in (
+            "example.com,",
+            "example.com;",
+            '"example.com"',
+            "'example.com'",
+            "<example.com>",
+            "(example.com)",
+            "[example.com]",
+            "*.example.com",
+            "example.com%00",
+            "example.com|x",
+            "example.com\x00",
+            "exam\x7fple.com",
+            # Fullwidth comma, which IDNA folds to ",".
+            "example.com\uff0c",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(GeoDataError) as caught:
+                    dataset.lookup_domain(value)
+                self.assertNotIn("example.com", str(caught.exception))
+
+    def test_every_other_ascii_character_is_rejected(self) -> None:
+        dataset = GeoDataset.from_bytes(b"", b"")
+        allowed = set(string.ascii_letters + string.digits + ".-_")
+        for code in range(128):
+            char = chr(code)
+            value = f"a{char}b.test"
+            with self.subTest(code=code):
+                if char in allowed:
+                    self.assertEqual(dataset.lookup_domain(value), [])
+                else:
+                    with self.assertRaises(GeoDataError):
+                        dataset.lookup_domain(value)
 
     def test_unusual_hostnames_are_still_looked_up(self) -> None:
         dataset = GeoDataset.from_bytes(b"", b"")
