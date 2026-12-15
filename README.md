@@ -114,7 +114,9 @@ is flushed to disk before it takes the dataset's name. A closed output
 pipe (`fetch | head -1`) only drops the progress lines; both datasets are still
 fetched. A server that only trickles data is given up on: each download attempt
 may take at most 30 minutes (2 minutes for a `.sha256sum`), counting
-redirects and response headers. If a dataset path in the destination is a FIFO
+redirects and response headers. A rate
+limit or server error is retried twice; a `Retry-After` of up to 2 minutes is
+waited out, and a longer one stops `fetch` at once. If a dataset path in the destination is a FIFO
 or device (or a link to one), `fetch` stops with an error and leaves it alone. A fetch that is killed outright can leave a hidden `.partial` staging
 file; a later fetch into the same directory removes it once it is a day old.
 See `THIRD_PARTY_NOTICES` for attribution.

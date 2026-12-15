@@ -22,6 +22,8 @@ import urllib.error
 import urllib.request
 import uuid
 from contextvars import ContextVar
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
@@ -54,6 +56,8 @@ _MAX_SUM_BYTES = 4096
 _USER_AGENT = "scalvs-metatron-geo-fetch"
 _REPLACE_TIMEOUT_SECONDS = 10.0
 _RETRY_DELAYS_SECONDS = (2.0, 5.0)
+# The longest wait a Retry-After header can ask for before fetch gives up.
+_MAX_RETRY_AFTER_SECONDS = 120.0
 # The socket timeout only catches silence; these bound a server that trickles.
 # 30 minutes still lets a dataset at the size cap arrive at about 37 KiB/s.
 _DOWNLOAD_DEADLINE_SECONDS = 30 * 60.0
@@ -106,6 +110,26 @@ def _is_transient(exc: BaseException | None) -> bool:
         # A certificate failure will not fix itself, and must stay loud.
         return not isinstance(exc.reason, ssl.SSLCertVerificationError)
     return isinstance(exc, (TimeoutError, ConnectionError, http.client.HTTPException))
+
+
+def _retry_after_seconds(exc: BaseException | None) -> float | None:
+    """Return the wait an HTTP error asked for, or None when it named none.
+
+    Retry-After is either a number of seconds or an HTTP date. An unreadable
+    value counts as absent, so the usual delay applies.
+    """
+    if not isinstance(exc, urllib.error.HTTPError) or exc.headers is None:
+        return None
+    value = str(exc.headers.get("Retry-After", "")).strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0.0, when.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _require_complete(response, url: str) -> None:
@@ -414,7 +438,11 @@ def validate_redirect(url: str) -> None:
 class _GuardRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_redirect(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # urllib reads the whole redirect body into memory before following,
+        # with no size limit. Nothing uses it, so drop it unread.
+        fp.close()
+        return request
 
 
 class UrlTransport:
@@ -436,6 +464,15 @@ class UrlTransport:
             except GeoFetchError as exc:
                 if not _is_transient(exc.__cause__):
                     raise
+                asked = _retry_after_seconds(exc.__cause__)
+                if asked is not None:
+                    # Retrying sooner than asked only prolongs a rate limit.
+                    if asked > _MAX_RETRY_AFTER_SECONDS:
+                        raise GeoFetchError(
+                            f"{exc} (server asked to wait {asked:.0f}s; "
+                            "run fetch again later)"
+                        ) from exc.__cause__
+                    delay = max(delay, asked)
                 print(
                     f"retrying {_safe_url(url)} in {delay:g}s after: {exc.__cause__}",
                     file=sys.stderr,
