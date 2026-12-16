@@ -17,7 +17,9 @@ from scalvs_metatron import __version__
 from scalvs_metatron.geo_fetch import (
     GeoFetchError,
     discard_closed_stderr,
+    discard_stream,
     fetch_datasets,
+    warn,
 )
 from scalvs_metatron.geo_hook import (
     annotate,
@@ -217,6 +219,10 @@ class _OutputClosed(Exception):
     """The reader of stdout went away, e.g. ``... | head -1``."""
 
 
+class _OutputFailed(Exception):
+    """A result could not be written, e.g. to a file on a full disk."""
+
+
 def _encode(payload: dict) -> str:
     return json.dumps(payload, separators=(",", ":"))
 
@@ -230,17 +236,13 @@ def _emit(line: str) -> None:
         # Windows reports a closed pipe as EINVAL.
         if isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL:
             raise _OutputClosed from exc
-        raise
+        # Not an OSError, so the batch reader's handler does not take it.
+        raise _OutputFailed(str(exc)) from exc
 
 
 def _discard_stdout() -> None:
-    """Keep the interpreter's exit flush from failing on a closed pipe."""
-    try:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
-    except (OSError, ValueError):
-        pass
+    """Keep the interpreter's exit flush from failing a second time."""
+    discard_stream(sys.stdout)
 
 
 def _escape_unprintable_output() -> None:
@@ -400,6 +402,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except _OutputClosed:
         _discard_stdout()
+        return 1
+    except _OutputFailed as exc:
+        _discard_stdout()
+        warn(f"error: output could not be written: {exc}")
         return 1
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)

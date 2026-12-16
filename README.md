@@ -131,6 +131,12 @@ or device (or a link to one), `fetch` stops with an error and leaves it alone. A
 file; a later fetch into the same directory removes it once it is a day old.
 See `THIRD_PARTY_NOTICES` for attribution.
 
+If a result cannot be written (for example, to a file on a full disk), the
+command stops with an error and exit 1; a batch stops at that record. A
+`settings --geo-routing` change is saved before its report is written, so it
+stays saved. `fetch` instead warns, drops the remaining progress lines and
+still fetches both datasets.
+
 Errors and warnings only ever go to stderr. If it is closed (`2>&-`) they are
 dropped, never mixed into the results on stdout; the exit code is unchanged.
 

@@ -225,25 +225,43 @@ def _body_chunks(response, size: int, deadline: _Deadline):
         deadline.check()
 
 
-def _report(line: str) -> None:
-    """Print one progress line. A closed stdout must not stop the fetch.
+def discard_stream(stream) -> None:
+    """Send a stream that cannot be written to the null device.
 
-    With ``fetch | head -1`` the reader leaves after the first dataset; the
-    second one still has to be downloaded and verified.
+    What it still buffers would otherwise fail again in the interpreter's exit
+    flush, which prints a traceback and replaces the exit code with 120.
+    """
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, stream.fileno())
+        os.close(devnull)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+def warn(line: str) -> None:
+    """Print one diagnostic. An unwritable stderr must not change the outcome."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except OSError:
+        discard_stream(sys.stderr)
+
+
+def _report(line: str) -> None:
+    """Print one progress line. An unwritable stdout must not stop the fetch.
+
+    With ``fetch | head -1`` the reader leaves after the first dataset, and a
+    redirected log can fill its disk; the second dataset still has to be
+    downloaded and verified.
     """
     try:
         print(line, flush=True)
     except OSError as exc:
-        # Windows reports a closed pipe as EINVAL.
-        if not (isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL):
-            raise
         # Later lines and the interpreter's exit flush go nowhere instead.
-        try:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
-            os.close(devnull)
-        except (OSError, ValueError):
-            pass
+        discard_stream(sys.stdout)
+        # Windows reports a closed pipe as EINVAL. That one is deliberate.
+        if not (isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL):
+            warn(f"warning: progress output could not be written: {exc}")
 
 
 def discard_closed_stderr() -> None:
