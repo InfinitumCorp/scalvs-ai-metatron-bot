@@ -27,6 +27,7 @@ from scalvs_metatron.geo_hook import (
 )
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
 from scalvs_metatron.paths import (
+    HomeDirectoryError,
     geo_data_dir,
     geo_lock_path,
     path_argument,
@@ -390,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         handler = annotate if args.command == "annotate" else policy_decision
         _emit(_encode(handler(record, flag=enabled, dataset=dataset)))
         return 0
-    except (SettingsError, GeoDataError, GeoFetchError) as exc:
+    except (SettingsError, GeoDataError, GeoFetchError, HomeDirectoryError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except _OutputClosed:

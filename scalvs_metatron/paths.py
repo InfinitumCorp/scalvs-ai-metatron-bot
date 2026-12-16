@@ -88,17 +88,32 @@ def source_root() -> Path | None:
     return None
 
 
-def _xdg_base(variable: str, default: Path) -> Path:
+class HomeDirectoryError(ValueError):
+    """A default location is needed and there is no home directory."""
+
+
+def _xdg_base(variable: str, fallback: tuple[str, ...], instead: str) -> Path:
     """Return an XDG base directory, ignoring a relative value.
 
     The XDG Base Directory spec says a relative path in these variables is
     invalid and must be ignored; using it would tie the settings or dataset
     location to whatever directory the command happens to run from.
+
+    The home directory is looked up only for the fallback: a container user
+    with no passwd entry and no HOME has none, and must still be able to use
+    the variable. ``instead`` names the other way out in the error.
     """
     value = os.environ.get(variable)
     if value and os.path.isabs(value):
         return Path(value)
-    return default
+    try:
+        home = Path.home()
+    except RuntimeError as exc:
+        raise HomeDirectoryError(
+            f"no home directory: set HOME, set {variable} to an absolute path, "
+            f"or {instead}"
+        ) from exc
+    return home.joinpath(*fallback)
 
 
 def settings_path(explicit: Path | str | None = None) -> Path:
@@ -107,7 +122,9 @@ def settings_path(explicit: Path | str | None = None) -> Path:
     override = os.environ.get("SCALVS_METATRON_CONFIG")
     if override:
         return Path(override)
-    base = _xdg_base("XDG_CONFIG_HOME", Path.home() / ".config")
+    base = _xdg_base(
+        "XDG_CONFIG_HOME", (".config",), "give --config or SCALVS_METATRON_CONFIG"
+    )
     return base / "scalvs-metatron" / "settings.json"
 
 
@@ -120,7 +137,9 @@ def geo_data_dir(explicit: Path | str | None = None) -> Path:
     root = source_root()
     if root is not None:
         return root / "data" / "geo"
-    base = _xdg_base("XDG_DATA_HOME", Path.home() / ".local" / "share")
+    base = _xdg_base(
+        "XDG_DATA_HOME", (".local", "share"), "give --dest or SCALVS_GEO_DATA_DIR"
+    )
     return base / "scalvs-metatron" / "geo"
 
 

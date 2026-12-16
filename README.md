@@ -56,6 +56,11 @@ Environment variables (an empty value counts as unset):
 | `SCALVS_GEO_DATA_DIR` | Dataset directory; `--dest` on `fetch`, `status`, `annotate` and `policy` wins | see below |
 | `SCALVS_GEO_LOCKFILE` | Lockfile with the trusted hashes; `--lock` on `fetch`, `status`, `annotate` and `policy` wins | see below |
 
+A container user with no passwd entry and no `HOME` has no home directory.
+The `XDG_*` variables, the `SCALVS_*` variables and the path options still work
+there; a command that needs a default under the home directory exits 1 and says
+which of them to set.
+
 An empty path argument (`--config ""`, `--lock ""`, `--dest ""`) is a usage
 error with exit 2. It never falls back to the default.
 A blank `--ip` or `--domain` (for example from an unset shell variable) is also

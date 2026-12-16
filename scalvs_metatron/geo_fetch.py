@@ -28,6 +28,7 @@ from pathlib import Path
 
 from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
 from scalvs_metatron.paths import (
+    HomeDirectoryError,
     geo_data_dir,
     geo_lock_path,
     path_argument,
@@ -679,12 +680,18 @@ def main(
             "data directory. Official .sha256sum assets are checked first."
         ),
     )
-    parser.add_argument("--lock", type=path_argument, default=geo_lock_path())
-    parser.add_argument("--dest", type=path_argument, default=geo_data_dir())
+    # Defaults are resolved after parsing: a given --dest and --help must work
+    # where there is no default location.
+    parser.add_argument("--lock", type=path_argument)
+    parser.add_argument("--dest", type=path_argument)
     args = parser.parse_args(argv)
     try:
-        fetch_datasets(args.lock, args.dest, transport=transport)
-    except GeoFetchError as exc:
+        fetch_datasets(
+            args.lock or geo_lock_path(),
+            args.dest or geo_data_dir(),
+            transport=transport,
+        )
+    except (GeoFetchError, HomeDirectoryError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
