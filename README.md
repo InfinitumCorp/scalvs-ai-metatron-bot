@@ -45,6 +45,9 @@ A settings file over 1 MiB is refused unread, and a save that would grow the
 file past that limit is an error that leaves it unchanged.
 Saving the toggle only replaces a regular file: a settings path that is a
 directory, FIFO or device such as `/dev/null` is an error and is left alone.
+On a filesystem that cannot lock files (NFS without a lock daemon, some FUSE
+mounts) the toggle is still read, but saving it is an error that names the
+locking failure.
 
 Environment variables (an empty value counts as unset):
 
