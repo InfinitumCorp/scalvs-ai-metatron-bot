@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import BinaryIO
 
 from scalvs_metatron import __version__
-from scalvs_metatron.geo_fetch import GeoFetchError, fetch_datasets
+from scalvs_metatron.geo_fetch import (
+    GeoFetchError,
+    discard_closed_stderr,
+    fetch_datasets,
+)
 from scalvs_metatron.geo_hook import (
     annotate,
     dataset_status,
@@ -343,6 +347,7 @@ def _run_batch(stream: BinaryIO, args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    discard_closed_stderr()
     parser = _parser()
     args = parser.parse_args(argv)
     batch_input = getattr(args, "input", None)

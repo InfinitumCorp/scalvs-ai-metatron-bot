@@ -121,6 +121,9 @@ or device (or a link to one), `fetch` stops with an error and leaves it alone. A
 file; a later fetch into the same directory removes it once it is a day old.
 See `THIRD_PARTY_NOTICES` for attribution.
 
+Errors and warnings only ever go to stderr. If it is closed (`2>&-`) they are
+dropped, never mixed into the results on stdout; the exit code is unchanged.
+
 Annotate or evaluate many records at once with JSON Lines, one object per line
 with optional `ip` and `domain` keys. The datasets load once. A bad line is
 reported on stderr with its line number, the other lines still run, and the
