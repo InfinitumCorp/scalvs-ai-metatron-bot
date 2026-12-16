@@ -245,6 +245,16 @@ def _report(line: str) -> None:
             pass
 
 
+def discard_closed_stderr() -> None:
+    """Send diagnostics nowhere when the process started without stderr.
+
+    With ``2>&-`` Python sets sys.stderr to None, and ``print(file=None)``
+    writes to stdout, which would mix error text into the results.
+    """
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="backslashreplace")
+
+
 def sha256_file(path: Path) -> str:
     def read() -> str:
         digest = hashlib.sha256()
@@ -661,6 +671,7 @@ def main(
     argv: list[str] | None = None,
     transport: UrlTransport | None = None,
 ) -> int:
+    discard_closed_stderr()
     parser = argparse.ArgumentParser(
         prog="fetch_geo_data",
         description=(
