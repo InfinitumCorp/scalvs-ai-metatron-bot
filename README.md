@@ -41,6 +41,8 @@ python -m scalvs_metatron settings
 `INFINITUM_GEO_ENABLED=on` or `off` overrides the saved toggle for one process.
 `--geo-routing` and `--no-geo-routing` on `annotate` and `policy` do the same
 without writing the settings file. A process flag wins over the environment.
+Any other non-empty value is an error, and `settings --geo-routing` then saves
+nothing.
 A settings file over 1 MiB is refused unread, and a save that would grow the
 file past that limit is an error that leaves it unchanged.
 Saving the toggle only replaces a regular file: a settings path that is a

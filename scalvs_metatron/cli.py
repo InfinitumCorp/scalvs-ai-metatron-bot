@@ -36,6 +36,7 @@ from scalvs_metatron.paths import (
 from scalvs_metatron.settings import (
     SettingsError,
     describe_geo_routing,
+    env_geo_override,
     is_geo_enabled,
     set_geo_routing,
 )
@@ -363,6 +364,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "settings":
             if args.geo_routing is not None:
+                # The report below rejects a bad INFINITUM_GEO_ENABLED. Check it
+                # first, so a command that exits 1 has not changed the toggle.
+                env_geo_override()
                 set_geo_routing(args.geo_routing == "on", args.config)
             _print_toggle(describe_geo_routing(config_path=args.config), args.json)
             return 0
