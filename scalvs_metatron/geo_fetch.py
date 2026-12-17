@@ -28,6 +28,7 @@ from pathlib import Path
 
 from scalvs_metatron.geo_loader import MAX_DATASET_BYTES
 from scalvs_metatron.paths import (
+    HomeDirectoryError,
     geo_data_dir,
     geo_lock_path,
     path_argument,
@@ -224,25 +225,43 @@ def _body_chunks(response, size: int, deadline: _Deadline):
         deadline.check()
 
 
-def _report(line: str) -> None:
-    """Print one progress line. A closed stdout must not stop the fetch.
+def discard_stream(stream) -> None:
+    """Send a stream that cannot be written to the null device.
 
-    With ``fetch | head -1`` the reader leaves after the first dataset; the
-    second one still has to be downloaded and verified.
+    What it still buffers would otherwise fail again in the interpreter's exit
+    flush, which prints a traceback and replaces the exit code with 120.
+    """
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, stream.fileno())
+        os.close(devnull)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+def warn(line: str) -> None:
+    """Print one diagnostic. An unwritable stderr must not change the outcome."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except OSError:
+        discard_stream(sys.stderr)
+
+
+def _report(line: str) -> None:
+    """Print one progress line. An unwritable stdout must not stop the fetch.
+
+    With ``fetch | head -1`` the reader leaves after the first dataset, and a
+    redirected log can fill its disk; the second dataset still has to be
+    downloaded and verified.
     """
     try:
         print(line, flush=True)
     except OSError as exc:
-        # Windows reports a closed pipe as EINVAL.
-        if not (isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL):
-            raise
         # Later lines and the interpreter's exit flush go nowhere instead.
-        try:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
-            os.close(devnull)
-        except (OSError, ValueError):
-            pass
+        discard_stream(sys.stdout)
+        # Windows reports a closed pipe as EINVAL. That one is deliberate.
+        if not (isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL):
+            warn(f"warning: progress output could not be written: {exc}")
 
 
 def discard_closed_stderr() -> None:
@@ -679,12 +698,18 @@ def main(
             "data directory. Official .sha256sum assets are checked first."
         ),
     )
-    parser.add_argument("--lock", type=path_argument, default=geo_lock_path())
-    parser.add_argument("--dest", type=path_argument, default=geo_data_dir())
+    # Defaults are resolved after parsing: a given --dest and --help must work
+    # where there is no default location.
+    parser.add_argument("--lock", type=path_argument)
+    parser.add_argument("--dest", type=path_argument)
     args = parser.parse_args(argv)
     try:
-        fetch_datasets(args.lock, args.dest, transport=transport)
-    except GeoFetchError as exc:
+        fetch_datasets(
+            args.lock or geo_lock_path(),
+            args.dest or geo_data_dir(),
+            transport=transport,
+        )
+    except (GeoFetchError, HomeDirectoryError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

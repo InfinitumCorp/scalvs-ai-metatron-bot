@@ -17,7 +17,9 @@ from scalvs_metatron import __version__
 from scalvs_metatron.geo_fetch import (
     GeoFetchError,
     discard_closed_stderr,
+    discard_stream,
     fetch_datasets,
+    warn,
 )
 from scalvs_metatron.geo_hook import (
     annotate,
@@ -27,6 +29,7 @@ from scalvs_metatron.geo_hook import (
 )
 from scalvs_metatron.geo_loader import GeoDataError, GeoDataset
 from scalvs_metatron.paths import (
+    HomeDirectoryError,
     geo_data_dir,
     geo_lock_path,
     path_argument,
@@ -35,6 +38,7 @@ from scalvs_metatron.paths import (
 from scalvs_metatron.settings import (
     SettingsError,
     describe_geo_routing,
+    env_geo_override,
     is_geo_enabled,
     set_geo_routing,
 )
@@ -215,6 +219,10 @@ class _OutputClosed(Exception):
     """The reader of stdout went away, e.g. ``... | head -1``."""
 
 
+class _OutputFailed(Exception):
+    """A result could not be written, e.g. to a file on a full disk."""
+
+
 def _encode(payload: dict) -> str:
     return json.dumps(payload, separators=(",", ":"))
 
@@ -228,17 +236,13 @@ def _emit(line: str) -> None:
         # Windows reports a closed pipe as EINVAL.
         if isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL:
             raise _OutputClosed from exc
-        raise
+        # Not an OSError, so the batch reader's handler does not take it.
+        raise _OutputFailed(str(exc)) from exc
 
 
 def _discard_stdout() -> None:
-    """Keep the interpreter's exit flush from failing on a closed pipe."""
-    try:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
-    except (OSError, ValueError):
-        pass
+    """Keep the interpreter's exit flush from failing a second time."""
+    discard_stream(sys.stdout)
 
 
 def _escape_unprintable_output() -> None:
@@ -362,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "settings":
             if args.geo_routing is not None:
+                # The report below rejects a bad INFINITUM_GEO_ENABLED. Check it
+                # first, so a command that exits 1 has not changed the toggle.
+                env_geo_override()
                 set_geo_routing(args.geo_routing == "on", args.config)
             _print_toggle(describe_geo_routing(config_path=args.config), args.json)
             return 0
@@ -390,11 +397,15 @@ def main(argv: list[str] | None = None) -> int:
         handler = annotate if args.command == "annotate" else policy_decision
         _emit(_encode(handler(record, flag=enabled, dataset=dataset)))
         return 0
-    except (SettingsError, GeoDataError, GeoFetchError) as exc:
+    except (SettingsError, GeoDataError, GeoFetchError, HomeDirectoryError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except _OutputClosed:
         _discard_stdout()
+        return 1
+    except _OutputFailed as exc:
+        _discard_stdout()
+        warn(f"error: output could not be written: {exc}")
         return 1
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)

@@ -154,6 +154,26 @@ class BadEnvironmentCliTest(_CliEnvTest):
                     self.assertOneLineError(argv, code, out, err)
                     self.assertIn(ENV_GEO_ENABLED, err)
 
+    def test_failed_save_leaves_the_toggle_unchanged(self) -> None:
+        os.environ[ENV_GEO_ENABLED] = "maybe"
+        original = b'{"geo_routing": false}'
+        for before in (original, None):
+            for extra in ([], ["--json"]):
+                with self.subTest(existing=before is not None, extra=extra):
+                    if before is None:
+                        self.config.unlink(missing_ok=True)
+                    else:
+                        self.config.write_bytes(before)
+                    argv = ["settings", "--config", str(self.config),
+                            "--geo-routing", "on", *extra]
+                    code, out, err = _run(argv)
+                    self.assertOneLineError(argv, code, out, err)
+                    self.assertIn(ENV_GEO_ENABLED, err)
+                    if before is None:
+                        self.assertFalse(self.config.exists())
+                    else:
+                        self.assertEqual(self.config.read_bytes(), before)
+
     def test_blank_value_is_unset(self) -> None:
         for raw in ("", "   "):
             with self.subTest(value=raw):

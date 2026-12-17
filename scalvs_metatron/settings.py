@@ -27,7 +27,11 @@ class SettingsError(ValueError):
 
 
 class _LockUnavailable(SettingsError):
-    """The sidecar lock file cannot be opened, e.g. a read-only directory."""
+    """No lock can be had at all, however long the wait.
+
+    The sidecar lock file cannot be opened (e.g. a read-only directory), or
+    the filesystem cannot lock files (e.g. NFS without a lock daemon).
+    """
 
 
 def env_geo_override() -> bool | None:
@@ -100,7 +104,12 @@ def _settings_lock(target: Path):
                         getattr(errno, "EWOULDBLOCK", 11),
                         errno.EACCES,
                     )
-                if not busy or time.monotonic() >= deadline:
+                if not busy:
+                    raise _LockUnavailable(
+                        f"settings file cannot be written: {target} "
+                        f"(file locking failed: {exc.strerror})"
+                    ) from exc
+                if time.monotonic() >= deadline:
                     raise SettingsError(
                         f"settings file cannot be written: {target}"
                     ) from exc
@@ -176,9 +185,9 @@ def read_settings(path: Path | str | None = None) -> dict:
     """Return the raw settings object. Missing file yields an empty object.
 
     Reading holds the same cross-process lock as writing so a reader never
-    observes the moment the writer swaps the file into place. When the lock
-    file cannot be opened at all (read-only config directory), the settings
-    are read without it rather than refused.
+    observes the moment the writer swaps the file into place. When no lock can
+    be had at all (read-only config directory, filesystem without locking),
+    the settings are read without it rather than refused.
     """
     target = settings_path(path)
     mode = _settings_mode(target)

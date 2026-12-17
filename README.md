@@ -41,10 +41,15 @@ python -m scalvs_metatron settings
 `INFINITUM_GEO_ENABLED=on` or `off` overrides the saved toggle for one process.
 `--geo-routing` and `--no-geo-routing` on `annotate` and `policy` do the same
 without writing the settings file. A process flag wins over the environment.
+Any other non-empty value is an error, and `settings --geo-routing` then saves
+nothing.
 A settings file over 1 MiB is refused unread, and a save that would grow the
 file past that limit is an error that leaves it unchanged.
 Saving the toggle only replaces a regular file: a settings path that is a
 directory, FIFO or device such as `/dev/null` is an error and is left alone.
+On a filesystem that cannot lock files (NFS without a lock daemon, some FUSE
+mounts) the toggle is still read, but saving it is an error that names the
+locking failure.
 
 Environment variables (an empty value counts as unset):
 
@@ -55,6 +60,11 @@ Environment variables (an empty value counts as unset):
 | `SCALVS_METATRON_ROOT` | Source root that holds `data/geo.lock.json` and `data/geo/` | the checkout the package runs from |
 | `SCALVS_GEO_DATA_DIR` | Dataset directory; `--dest` on `fetch`, `status`, `annotate` and `policy` wins | see below |
 | `SCALVS_GEO_LOCKFILE` | Lockfile with the trusted hashes; `--lock` on `fetch`, `status`, `annotate` and `policy` wins | see below |
+
+A container user with no passwd entry and no `HOME` has no home directory.
+The `XDG_*` variables, the `SCALVS_*` variables and the path options still work
+there; a command that needs a default under the home directory exits 1 and says
+which of them to set.
 
 An empty path argument (`--config ""`, `--lock ""`, `--dest ""`) is a usage
 error with exit 2. It never falls back to the default.
@@ -120,6 +130,12 @@ waited out, and a longer one stops `fetch` at once. If a dataset path in the des
 or device (or a link to one), `fetch` stops with an error and leaves it alone. A fetch that is killed outright can leave a hidden `.partial` staging
 file; a later fetch into the same directory removes it once it is a day old.
 See `THIRD_PARTY_NOTICES` for attribution.
+
+If a result cannot be written (for example, to a file on a full disk), the
+command stops with an error and exit 1; a batch stops at that record. A
+`settings --geo-routing` change is saved before its report is written, so it
+stays saved. `fetch` instead warns, drops the remaining progress lines and
+still fetches both datasets.
 
 Errors and warnings only ever go to stderr. If it is closed (`2>&-`) they are
 dropped, never mixed into the results on stdout; the exit code is unchanged.
