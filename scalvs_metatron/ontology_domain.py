@@ -266,3 +266,90 @@ def build_metatron_lineage(graph, schema: OntologySchema | None = None):
         graph.add_edge(node_id("metric", metric), node_id("consumer", consumer), "reads", actor=actor, _sync=False)
     graph._sync()
     return graph
+
+
+# Governed actions -----------------------------------------------------------
+def metatron_action_types():
+    """tag_intent, escalate_to_human and close_session as governed Action Types."""
+    from .ontology_actions import ActionParam, ActionType, LinkEdit
+
+    return (
+        ActionType(
+            name="tag_intent",
+            object_type="Message",
+            params=(
+                ActionParam("intent_id", "string", required=True,
+                            description="Primary key of a governed Intent."),
+            ),
+            sets={"intent": "$param:intent_id"},
+            link=LinkEdit("message_has_intent", "intent_id"),
+            description="Tag a message with a governed intent (replaces any previous tag).",
+        ),
+        ActionType(
+            name="escalate_to_human",
+            object_type="BotSession",
+            params=(
+                ActionParam("reason", "string", required=True, description="Why a human is needed."),
+            ),
+            preconditions={"status": "open", "handed_off": {"ne": True}},
+            sets={"handed_off": True, "close_reason": "$param:reason"},
+            description="Hand an open session over to a human agent.",
+        ),
+        ActionType(
+            name="close_session",
+            object_type="BotSession",
+            params=(
+                ActionParam("resolved", "boolean", required=True,
+                            description="Whether the user's need was met."),
+                ActionParam("reason", "string", description="Optional close reason."),
+            ),
+            preconditions={"status": "open"},
+            sets={"status": "closed", "resolved": "$param:resolved",
+                  "close_reason": "$param:reason", "closed_at": "$now"},
+            description="Close an open session and record whether it was resolved.",
+        ),
+    )
+
+
+def metatron_policies():
+    """Default deny-by-default policy set for the Metatron bot.
+
+    - admin: every action and read.
+    - bot: tag_intent and escalate_to_human; reads everything.
+    - support_agent: escalate/close only sessions on their own channel
+      (ABAC: BotSession.channel == principal.attributes["channel"]),
+      tag_intent anywhere; reads everything except User.handle.
+    - analyst: read-only, PII columns (Message.text, User.handle) masked.
+    - no action may rewrite a session's owner (user_id) or channel.
+    """
+    from .ontology_actions import PolicyRule, PolicySet
+
+    return PolicySet((
+        PolicyRule("admin_all", roles=("admin",)),
+        PolicyRule("bot_actions", roles=("bot",), actions=("tag_intent", "escalate_to_human", "read")),
+        PolicyRule("agent_session_actions", roles=("support_agent",),
+                   actions=("escalate_to_human", "close_session"), object_types=("BotSession",),
+                   match_attributes={"channel": "channel"}),
+        PolicyRule("agent_tagging", roles=("support_agent",), actions=("tag_intent",),
+                   object_types=("Message",)),
+        PolicyRule("agent_read", roles=("support_agent",), actions=("read",)),
+        PolicyRule("agent_no_handles", effect="deny", roles=("support_agent",), actions=("read",),
+                   object_types=("User",), columns=("handle",)),
+        PolicyRule("analyst_read", roles=("analyst",), actions=("read",)),
+        PolicyRule("analyst_pii_mask", effect="deny", roles=("analyst",), actions=("read",),
+                   columns=("text", "handle")),
+        PolicyRule("immutable_session_owner", effect="deny", object_types=("BotSession",),
+                   actions=("escalate_to_human", "close_session", "tag_intent"),
+                   columns=("user_id", "channel")),
+    ))
+
+
+def create_metatron_action_engine(registry=None, audit=None, policies=None):
+    """An ActionEngine over the Metatron registry with the seeded actions."""
+    from .ontology_actions import ActionEngine
+
+    registry = registry if registry is not None else create_metatron_registry()
+    engine = ActionEngine(registry, policies if policies is not None else metatron_policies(), audit)
+    for action in metatron_action_types():
+        engine.register(action)
+    return engine

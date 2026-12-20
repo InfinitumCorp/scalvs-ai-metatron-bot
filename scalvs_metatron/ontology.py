@@ -131,6 +131,22 @@ class OntologyRegistry:
         self.links.append({"source": source_id, "target": target_id, "type": link_type})
         self._sync()
 
+    def remove_link(self, source_id: str, target_id: str, link_type: str) -> bool:
+        """Remove one link; returns False when it did not exist."""
+        for index, link in enumerate(self.links):
+            if link["source"] == source_id and link["target"] == target_id and link["type"] == link_type:
+                del self.links[index]
+                self._sync()
+                return True
+        return False
+
+    def check_link(self, source_id: str, target_id: str, link_type: str) -> None:
+        """Raise if ``register_link`` would refuse this link; changes nothing."""
+        if source_id not in self.objects or target_id not in self.objects:
+            raise ValueError("Invalid object reference")
+        if self.schema is not None:
+            self._check_link(source_id, target_id, link_type)
+
     def _check_link(self, source_id: str, target_id: str, link_type: str) -> None:
         lt = self.schema.require_link_type(link_type)
         src, dst = self.objects[source_id], self.objects[target_id]
