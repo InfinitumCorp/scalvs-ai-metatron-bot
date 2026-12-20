@@ -27,7 +27,9 @@ Databricks-style ontology registry providing a semantic layer for InfinitumCorp/
 - **close_session**
 
 ## Lineage
-Object-level and field/column-level lineage edges.
+Object-level and field/column-level lineage edges from upstream sources
+through transforms to ontology objects/fields, governed metrics and their
+downstream consumers, with impact analysis. See `ontology_lineage.py` below.
 
 ## Policy
 RBAC/ABAC row- and column-level policies.
@@ -96,3 +98,32 @@ RBAC/ABAC row- and column-level policies.
     `session_has_message` -> `message_triggered_tool_call` ->
     `tool_call_used_knowledge`.
 - Tests: `tests/test_ontology_traversal.py`.
+- `scalvs_metatron/ontology_lineage.py` - `LineageGraph(persistence, schema)`:
+  a provenance DAG. Node ids are `kind:name` with kinds `source` (feed or
+  column, e.g. `source:bot.tool_log.status`), `transform`, `object`,
+  `field` (`field:BotSession.status`), `metric`, `consumer` (agent/report) and
+  `action`. Edges point downstream with a kind (`contains`, `feeds`,
+  `derives`, `reads`, `writes`) and optional `transform` node. Every node and
+  edge records `created_at`, `updated_at` and `recorded_by`; every change is
+  appended to `events` (bounded to 10,000). Edges that would form a cycle,
+  self-edges and unknown nodes are refused; with a schema, `object`/`field`/
+  `metric` nodes must name real definitions.
+  - `upstream(id, max_depth=32)` (provenance) and `downstream(id, ...)`:
+    each node once at its shortest depth with the dependency `path`.
+  - `impact_analysis(id)`: every downstream node grouped `by_kind`, plus the
+    affected `metrics` and `consumers` - e.g. changing
+    `source:bot.session_state` affects `resolution_rate`, `handoff_rate`,
+    `average_turns`, `agent.metatron` and `report.support_kpis`.
+  - `derive_schema_lineage(graph, schema)`: adds object -> field
+    containment and field/object -> metric edges from each metric's
+    canonical definition (`metric_fields`), so field impact on metrics is
+    never hand-wired. Idempotent.
+  - `build_metatron_lineage(graph)` in `ontology_domain.py` seeds the bot's
+    pipeline: chat inbound events, tool log and session state ->
+    `ingest_chat_event` / `ingest_tool_log` / `session_state_sync` -> fields,
+    and metric consumers. Idempotent.
+  - Persisted with `OntologyPersistence` (atomic JSON); corrupt stores
+    (bad format, dangling or unknown-kind edges, cycles) raise `LineageError`.
+  - Extend it by calling `add_node`/`add_edge` for new feeds, transforms and
+    consumers; schema-derived edges come from `derive_schema_lineage`.
+- Tests: `tests/test_ontology_lineage.py`.
