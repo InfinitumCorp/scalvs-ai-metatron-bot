@@ -181,11 +181,17 @@ class MetricDefinition:
         for label, flt in (("filter", self.filter), ("numerator_filter", self.numerator_filter)):
             if not isinstance(flt, dict):
                 raise OntologySchemaError(f"metric {self.name!r}: {label} must be an object")
-            for key in flt:
-                if object_type.property(key) is None:
+            for key, value in flt.items():
+                prop = object_type.property(key)
+                if prop is None:
                     raise OntologySchemaError(
                         f"metric {self.name!r}: {label} uses unknown property {object_type.name}.{key}"
                     )
+                if value is not None:
+                    try:
+                        prop.check_value(value)
+                    except OntologySchemaError as exc:
+                        raise OntologySchemaError(f"metric {self.name!r}: {label}: {exc}") from None
         if self.aggregation in ("sum", "avg", "min", "max"):
             prop = object_type.property(self.property or "")
             if prop is None:
