@@ -1,29 +1,33 @@
-# Ontology - Databricks-style Unity Ontology
+# Ontology Design
 
-An ontology layer defining how data connects and how metrics are calculated.
+## Overview
+Databricks-style ontology registry providing a semantic layer for InfinitumCorp/scalvs-ai-metatron-bot.
 
 ## Object Types
-- BotSession: A single interaction session.
-- User: An identified user.
-- Message: A message within a session.
-- Intent: User intent extracted from messages.
-- ToolCall: Execution of a tool.
-- KnowledgeItem: Unit of knowledge.
+- **BotSession**: Represents a conversation session.
+- **User**: Represents a unique user.
+- **Message**: An individual message in a session.
+- **Intent**: Categorized intent of a message.
+- **ToolCall**: Action taken by the bot.
+- **KnowledgeItem**: A piece of domain knowledge.
 
 ## Link Types
-- User -> BotSession: belongs_to
-- BotSession -> Message: has
-- Message -> ToolCall: triggered
+- **Session-belongs_to-User**
+- **Session-has-Message**
+- **Message-triggered-ToolCall**
 
 ## Metrics
-- resolution_rate: Ratio of resolved sessions.
-- handoff_rate: Ratio of sessions escalated to humans.
-- average_turns: Average number of turns per session.
+- **resolution rate**
+- **handoff rate**
+- **average turns**
 
-## Action Types
-- tag_intent(session_id, intent_id)
-- escalate_to_human(session_id)
-- close_session(session_id)
+## Actions
+- **tag_intent**
+- **escalate_to_human**
+- **close_session**
 
-## API / Agent Surface
-The ontology is exposed via a registry service for semantic lookups, link traversal, and action invocation.
+## Lineage
+Object-level and field/column-level lineage edges.
+
+## Policy
+RBAC/ABAC row- and column-level policies.

@@ -1,28 +1,16 @@
+
 import unittest
-from typing import Dict, List, Any
-
-class OntologyRegistry:
-    def __init__(self):
-        self.objects = {}
-        self.links = []
-        self.metrics = {}
-
-    def register_object(self, object_type: str, pk: str, properties: Dict[str, Any]):
-        self.objects[pk] = {"type": object_type, "properties": properties}
-
-    def register_link(self, source: str, target: str, link_type: str):
-        self.links.append({"source": source, "target": target, "type": link_type})
+from scalvs_metatron.ontology import OntologyRegistry
 
 class TestOntologyRegistry(unittest.TestCase):
     def test_registry(self):
-        registry = OntologyRegistry()
-        registry.register_object("User", "u1", {"name": "Alice"})
-        registry.register_object("BotSession", "s1", {"start": "2026-12-20"})
-        registry.register_link("s1", "u1", "belongs_to")
+        reg = OntologyRegistry()
+        bot_id = reg.register_object("BotSession", {"name": "test_bot"})
+        user_id = reg.register_object("User", {"username": "user1"})
+        reg.register_link(bot_id, user_id, "belongs_to")
         
-        self.assertEqual(len(registry.objects), 2)
-        self.assertEqual(registry.objects["u1"]["type"], "User")
-        self.assertEqual(len(registry.links), 1)
+        self.assertEqual(len(reg.objects), 2)
+        self.assertEqual(len(reg.links), 1)
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()
