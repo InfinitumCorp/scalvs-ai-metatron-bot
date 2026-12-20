@@ -52,3 +52,24 @@ RBAC/ABAC row- and column-level policies.
   written atomically (temp file, fsync, `os.replace`); a corrupt file raises
   instead of loading as empty. There is no default path: callers choose one.
 - Tests: `tests/test_ontology_schema.py` (run by `python3 -m unittest discover -s tests`).
+- `scalvs_metatron/ontology_metrics.py` - governed metric evaluation and
+  typed search. `evaluate_metric(registry, name, where=None, group_by=None)`
+  always uses the metric's single canonical definition; `group_by` takes one
+  property or a list and returns `[{"group": {...}, "value": v}]` rows in a
+  stable order (null groups last). Ratio = objects passing `filter` (+ caller
+  `where`) that also pass `numerator_filter`, divided by those passing
+  `filter`; an empty denominator gives `null`, never 0. Matching is
+  type-strict for booleans (`true` never equals `1`). `search_objects` returns
+  matching objects in registration order with an optional `limit`;
+  `describe_metric` returns the definition so an agent can explain a number.
+  Metric filter values are type-checked against the property at registration.
+- `scalvs_metatron/ontology_domain.py` - this product's own domain:
+  object types `User`, `BotSession`, `Message`, `Intent`, `ToolCall`,
+  `KnowledgeItem`; links `session_belongs_to_user` (many_to_one),
+  `session_has_message` (one_to_many), `message_triggered_tool_call`
+  (one_to_many), `message_has_intent` (many_to_one), `tool_call_used_knowledge`
+  (many_to_many); metrics `resolution_rate` (resolved / closed sessions),
+  `handoff_rate` (handed_off / all sessions), `average_turns`,
+  `session_count`, `tool_call_failure_rate`. `create_metatron_registry(persistence)`
+  builds an idempotent, optionally persisted registry with that schema.
+- Tests: `tests/test_ontology_metrics.py`.
