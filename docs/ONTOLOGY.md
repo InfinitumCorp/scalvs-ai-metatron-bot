@@ -73,3 +73,26 @@ RBAC/ABAC row- and column-level policies.
   `session_count`, `tool_call_failure_rate`. `create_metatron_registry(persistence)`
   builds an idempotent, optionally persisted registry with that schema.
 - Tests: `tests/test_ontology_metrics.py`.
+- `scalvs_metatron/ontology_traversal.py` - link traversal over the live
+  link list (adjacency is rebuilt per call, so results always match the
+  store). `direction` is `out` (source -> target), `in` (target -> source) or
+  `both`; `link_types` restricts which links are followed (unknown names are
+  rejected when a schema is present).
+  - `neighbours(registry, id, link_types=None, direction="both", object_type=None)`
+    - one hop, rows `{link_type, direction, object: {id, type, properties}}`
+    (copies, so callers cannot mutate the store).
+  - `expand(registry, id, max_depth=2, ...)` - breadth-first reachability;
+    each object appears once at its shortest depth with the `via` id it was
+    reached from.
+  - `find_paths(registry, source, target, max_depth=4, ..., limit=100)` -
+    cycle-free paths, shortest first, as hop lists
+    `{from, link_type, direction, to}`; `shortest_path(...)` returns the
+    first one or `null`.
+  - Limits: `max_depth` 1..8, `limit` 1..1000, and a 200,000 partial-path
+    exploration budget, so an agent query on a dense graph fails with a clear
+    error instead of exhausting memory.
+  - Example: "which knowledge items did user u1's sessions use?" is
+    `find_paths(r, user_id, item_id)` -> `session_belongs_to_user`(in) ->
+    `session_has_message` -> `message_triggered_tool_call` ->
+    `tool_call_used_knowledge`.
+- Tests: `tests/test_ontology_traversal.py`.
