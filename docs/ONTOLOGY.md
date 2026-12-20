@@ -22,15 +22,20 @@ Databricks-style ontology registry providing a semantic layer for InfinitumCorp/
 - **average turns**
 
 ## Actions
-- **tag_intent**
-- **escalate_to_human**
-- **close_session**
+- **tag_intent** (Message; sets `intent`, re-points `message_has_intent`)
+- **escalate_to_human** (BotSession; requires `status=open`, not already handed off)
+- **close_session** (BotSession; requires `status=open`; sets status, resolved, close_reason, closed_at)
+
+Governed through `ontology_actions.py`; see "Governed actions" below.
 
 ## Lineage
-Object-level and field/column-level lineage edges.
+Object-level and field/column-level lineage edges from upstream sources
+through transforms to ontology objects/fields, governed metrics and their
+downstream consumers, with impact analysis. See `ontology_lineage.py` below.
 
 ## Policy
-RBAC/ABAC row- and column-level policies.
+RBAC/ABAC row- and column-level policies (`PolicySet` in `ontology_actions.py`):
+deny by default, any matching deny wins, allows grant columns.
 
 ## Implemented so far
 
@@ -96,3 +101,79 @@ RBAC/ABAC row- and column-level policies.
     `session_has_message` -> `message_triggered_tool_call` ->
     `tool_call_used_knowledge`.
 - Tests: `tests/test_ontology_traversal.py`.
+- `scalvs_metatron/ontology_lineage.py` - `LineageGraph(persistence, schema)`:
+  a provenance DAG. Node ids are `kind:name` with kinds `source` (feed or
+  column, e.g. `source:bot.tool_log.status`), `transform`, `object`,
+  `field` (`field:BotSession.status`), `metric`, `consumer` (agent/report) and
+  `action`. Edges point downstream with a kind (`contains`, `feeds`,
+  `derives`, `reads`, `writes`) and optional `transform` node. Every node and
+  edge records `created_at`, `updated_at` and `recorded_by`; every change is
+  appended to `events` (bounded to 10,000). Edges that would form a cycle,
+  self-edges and unknown nodes are refused; with a schema, `object`/`field`/
+  `metric` nodes must name real definitions.
+  - `upstream(id, max_depth=32)` (provenance) and `downstream(id, ...)`:
+    each node once at its shortest depth with the dependency `path`.
+  - `impact_analysis(id)`: every downstream node grouped `by_kind`, plus the
+    affected `metrics` and `consumers` - e.g. changing
+    `source:bot.session_state` affects `resolution_rate`, `handoff_rate`,
+    `average_turns`, `agent.metatron` and `report.support_kpis`.
+  - `derive_schema_lineage(graph, schema)`: adds object -> field
+    containment and field/object -> metric edges from each metric's
+    canonical definition (`metric_fields`), so field impact on metrics is
+    never hand-wired. Idempotent.
+  - `build_metatron_lineage(graph)` in `ontology_domain.py` seeds the bot's
+    pipeline: chat inbound events, tool log and session state ->
+    `ingest_chat_event` / `ingest_tool_log` / `session_state_sync` -> fields,
+    and metric consumers. Idempotent.
+  - Persisted with `OntologyPersistence` (atomic JSON); corrupt stores
+    (bad format, dangling or unknown-kind edges, cycles) raise `LineageError`.
+  - Extend it by calling `add_node`/`add_edge` for new feeds, transforms and
+    consumers; schema-derived edges come from `derive_schema_lineage`.
+- Tests: `tests/test_ontology_lineage.py`.
+- `scalvs_metatron/ontology_actions.py` - governed actions.
+  - `ActionType(name, object_type, params, preconditions, sets, link)`:
+    typed `ActionParam`s (schema property types, `choices`, max length 4096),
+    preconditions per property (`value`, or `{"eq"|"ne"|"in"|"not_in": v}`),
+    `sets` with literals or `$param:<name>`, `$now`, `$principal` (an omitted
+    optional parameter leaves the property unchanged), and an optional
+    `LinkEdit(link_type, key_param)` that links the target to the object whose
+    primary key is that parameter (replacing the old target on
+    single-target links). Definitions are validated on registration (unknown
+    properties/params, type mismatches, setting the primary key, no-op
+    actions); `tool_descriptor()` returns an MCP-style
+    `{name: "ontology.<action>", description, input_schema}`.
+  - `PolicySet([PolicyRule(...)])`: `roles`, `actions` (the pseudo-action
+    `read` governs reads), `object_types`, `row_filter` (row-level: object
+    property equals value), `match_attributes` (ABAC: object property must
+    equal a principal attribute, e.g. `BotSession.channel ==
+    principal.attributes["channel"]`), `columns` (column-level: granted by
+    allow rules, forbidden by deny rules; a column-less deny hides/denies the
+    whole row). `read_object` masks columns and hides rows on reads.
+  - `ActionEngine(registry, policies, audit).apply(principal, action,
+    object_id=|object_key=, params, dry_run=False)`: resolve target ->
+    validate params -> policy check (before preconditions, so a denied caller
+    learns nothing about object state) -> preconditions -> plan (before/after
+    per property, link removals/additions, merged record validated against the
+    schema) -> commit unless `dry_run`. Returns `ActionResult` with
+    `outcome` `committed|dry_run|denied|rejected`, `reason`, `changes`,
+    `link_changes`, `audit_hash`. `describe()` lists tool descriptors;
+    `read(principal, object_type, limit)` returns column-masked rows.
+  - `AuditLog(path=None)`: append-only, SHA-256 hash-chained (`seq`,
+    `at`, `prev_hash`, `hash`; genesis = 64 zeros), optionally persisted as
+    JSONL with fsync per entry. No update/delete API; `entries()` returns deep
+    copies; every outcome (including denials, rejections and dry runs) is
+    logged. Loading a modified, reordered or truncated-in-the-middle file
+    raises `AuditLogError`; `verify()` checks memory and file.
+  - `register_action_lineage(graph, actions)` adds `action:<name> -writes->
+    field:<Type.prop>` edges, so `impact_analysis("action:close_session")`
+    shows `resolution_rate` and its consumers.
+  - Domain (`ontology_domain.py`): `metatron_action_types()`,
+    `metatron_policies()` (admin: all; bot: tag_intent, escalate, read;
+    support_agent: escalate/close only on own channel, tag anywhere, reads
+    without `User.handle`; analyst: read-only with `Message.text` and
+    `User.handle` masked; nobody may write a session's `user_id`/`channel`
+    through an action), `create_metatron_action_engine(registry, audit)`.
+  - Extend: declare a new `ActionType`, `engine.register(...)` it, add a
+    `PolicyRule` granting it (nothing is allowed by default), and call
+    `register_action_lineage` so impact analysis covers it.
+- Tests: `tests/test_ontology_actions.py`.
