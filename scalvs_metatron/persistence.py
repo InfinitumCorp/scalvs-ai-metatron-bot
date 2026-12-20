@@ -1,0 +1,56 @@
+"""JSON file persistence for the ontology, written atomically.
+
+The file is replaced with ``os.replace`` after an fsync, so a crash mid-write
+leaves the previous version in place rather than a truncated file.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+class OntologyPersistenceError(OSError):
+    """The ontology file could not be read or is not valid ontology JSON."""
+
+
+class OntologyPersistence:
+    def __init__(self, storage_path: str | os.PathLike[str]):
+        path = Path(storage_path)
+        if not str(storage_path):
+            raise ValueError("ontology storage path must not be empty")
+        self.storage_path = path
+
+    def save(self, data: dict[str, Any]) -> None:
+        payload = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        directory = self.storage_path.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".ontology-", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, self.storage_path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def load(self) -> dict[str, Any]:
+        try:
+            text = self.storage_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise OntologyPersistenceError(f"{self.storage_path}: not valid JSON: {exc}") from None
+        if not isinstance(data, dict):
+            raise OntologyPersistenceError(f"{self.storage_path}: top level must be an object")
+        return data
