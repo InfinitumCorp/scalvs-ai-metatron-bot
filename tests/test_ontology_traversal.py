@@ -208,3 +208,12 @@ class PersistenceAndUntypedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DepthValidationTests(unittest.TestCase):
+    def test_bad_depths_rejected(self):
+        r, ids = build()
+        for bad in (0, -1, MAX_DEPTH + 1, True, "2", 1.5):
+            with self.subTest(bad=bad):
+                with self.assertRaises(OntologySchemaError):
+                    shortest_path(r, ids["s1"], ids["u1"], max_depth=bad)
