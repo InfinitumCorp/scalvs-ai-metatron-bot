@@ -253,3 +253,9 @@ deny by default, any matching deny wins, allows grant columns.
 - Tests: `tests/test_ontology_api.py` (routes, governance/masking, traversal
   filtering, metrics, lineage, actions, tools, audit, persistence round trip
   and the HTTP adapter over a real loopback socket).
+
+## CLI
+
+`python -m scalvs_metatron ontology [--store F] [--audit F] [--lineage F]` reads JSON Lines from stdin (or `--input FILE`).
+Each line: `{"principal": {"id", "roles", "attributes"}, "tool": "ontology.search_objects", "arguments": {...}}` or `{"principal": ..., "method": "GET", "path": "/ontology/schema"}`.
+Each result line: `{"status": <http-style code>, "body": {...}}`. Bad lines are reported on stderr (exit 1); the rest still run. `--tools` prints the MCP-style descriptors.

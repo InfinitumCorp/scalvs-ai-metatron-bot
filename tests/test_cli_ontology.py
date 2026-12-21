@@ -1,0 +1,72 @@
+"""The `ontology` CLI subcommand: JSON Lines in, JSON Lines out."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import BytesIO, StringIO
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from unittest import mock
+
+from scalvs_metatron import cli
+
+ADMIN = {"id": "root", "roles": ["admin"]}
+
+
+def run(lines: list[str], *extra: str) -> tuple[int, list, str]:
+    data = ("\n".join(lines) + "\n").encode()
+    out, err = StringIO(), StringIO()
+    stdin = mock.Mock(buffer=BytesIO(data))
+    with mock.patch("sys.stdin", stdin), redirect_stdout(out), redirect_stderr(err):
+        code = cli.main(["ontology", *extra])
+    return code, [json.loads(x) for x in out.getvalue().splitlines()], err.getvalue()
+
+
+class OntologyCliTest(unittest.TestCase):
+    def test_tools_listing(self) -> None:
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["ontology", "--tools"]), 0)
+        names = {t["name"] for t in json.loads(out.getvalue())["tools"]}
+        self.assertTrue({"ontology.tag_intent", "ontology.escalate_to_human", "ontology.close_session"} <= names)
+
+    def test_route_request(self) -> None:
+        code, out, _ = run([json.dumps({"principal": ADMIN, "method": "GET", "path": "/ontology/schema"})])
+        self.assertEqual(code, 0)
+        self.assertEqual(out[0]["status"], 200)
+
+    def test_bad_lines_reported_rest_run(self) -> None:
+        good = json.dumps({"principal": ADMIN, "method": "GET", "path": "/ontology/schema"})
+        code, out, err = run(["not json", '{"principal": {"id": "x"}}', "[1]", '{"a": NaN}', good])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(out), 1)
+        self.assertIn("line 1", err)
+        self.assertIn("line 4", err)
+
+    def test_unknown_tool_is_error_status_not_crash(self) -> None:
+        code, out, _ = run([json.dumps({"principal": ADMIN, "tool": "nope", "arguments": {}})])
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(out[0]["status"], 400)
+
+    def test_file_backed_audit_route(self) -> None:
+        with TemporaryDirectory() as tmp:
+            audit = Path(tmp) / "audit.jsonl"
+            code, out, _ = run(
+                [json.dumps({"principal": ADMIN, "method": "GET", "path": "/ontology/audit"})],
+                "--audit", str(audit),
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(out[0]["status"], 200)
+
+    def test_action_on_missing_object_is_client_error(self) -> None:
+        req = {"principal": ADMIN, "tool": "ontology.close_session",
+               "arguments": {"object_id": "nope", "resolved": True}}
+        code, out, _ = run([json.dumps(req)])
+        self.assertEqual(code, 0)
+        self.assertTrue(400 <= out[0]["status"] < 500)
+
+
+if __name__ == "__main__":
+    unittest.main()
