@@ -47,9 +47,11 @@ class OntologyPersistence:
             text = self.storage_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
+        except UnicodeDecodeError as exc:
+            raise OntologyPersistenceError(f"{self.storage_path}: not valid UTF-8: {exc}") from None
         try:
             data = json.loads(text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise OntologyPersistenceError(f"{self.storage_path}: not valid JSON: {exc}") from None
         if not isinstance(data, dict):
             raise OntologyPersistenceError(f"{self.storage_path}: top level must be an object")
