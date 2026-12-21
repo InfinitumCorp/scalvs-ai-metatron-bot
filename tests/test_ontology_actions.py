@@ -402,6 +402,18 @@ class PersistenceAndLineageTests(unittest.TestCase):
             self.assertTrue(reloaded.verify())
             self.assertEqual(len(AuditLog(path)), 2)
 
+    def test_stale_log_refuses_to_fork_the_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            first, second = AuditLog(path), AuditLog(path)
+            first.append({"outcome": "committed", "pad": "x" * 20000})
+            with self.assertRaises(AuditLogError):
+                second.append({"outcome": "committed"})
+            self.assertEqual(len(AuditLog(path)), 1)
+            fresh = AuditLog(path)
+            fresh.append({"outcome": "committed"})
+            self.assertTrue(fresh.verify())
+
     def test_action_lineage_feeds_impact_analysis(self):
         graph = build_metatron_lineage(LineageGraph(schema=create_metatron_registry().schema, clock=FakeClock()))
         register_action_lineage(graph, metatron_action_types())

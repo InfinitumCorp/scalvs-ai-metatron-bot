@@ -346,6 +346,27 @@ def _entry_hash(entry: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _last_line_hash(handle: Any, size: int) -> str | None:
+    """Hash recorded on the last non-blank line of an open audit file, else None."""
+    window = 8192
+    while True:
+        start = max(0, size - window)
+        handle.seek(start)
+        lines = handle.read(size - start).split(b"\n")
+        if start:
+            lines = lines[1:]  # first piece may be a partial line
+        lines = [l for l in lines if l.strip()]
+        if lines and (start == 0 or len(lines) > 1 or window >= size):
+            try:
+                value = json.loads(lines[-1]).get("hash")
+            except (ValueError, RecursionError, AttributeError):
+                return None
+            return value if isinstance(value, str) else None
+        if start == 0:
+            return None
+        window *= 2
+
+
 class AuditLog:
     """Append-only, SHA-256 hash-chained audit log, optionally persisted as JSONL.
 
@@ -409,8 +430,12 @@ class AuditLog:
         if self.path is not None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.path, "a+b") as handle:
-                # A last line without its newline would fuse with this record.
                 size = handle.seek(0, os.SEEK_END)
+                # Another writer (or an edit) may have moved the file on since
+                # it was loaded; appending would fork the hash chain.
+                if _last_line_hash(handle, size) != (self.head if self._entries else None):
+                    raise AuditLogError(f"{self.path}: file changed since it was loaded; reopen the log")
+                # A last line without its newline would fuse with this record.
                 prefix = b""
                 if size:
                     handle.seek(size - 1)
