@@ -408,8 +408,16 @@ class AuditLog:
         line = json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if self.path is not None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.path, "a", encoding="utf-8", newline="\n") as handle:
-                handle.write(line + "\n")
+            with open(self.path, "a+b") as handle:
+                # A last line without its newline would fuse with this record.
+                size = handle.seek(0, os.SEEK_END)
+                prefix = b""
+                if size:
+                    handle.seek(size - 1)
+                    if handle.read(1) != b"\n":
+                        prefix = b"\n"
+                handle.seek(0, os.SEEK_END)
+                handle.write(prefix + line.encode("utf-8") + b"\n")
                 handle.flush()
                 os.fsync(handle.fileno())
         self._entries.append(entry)

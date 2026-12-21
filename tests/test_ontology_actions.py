@@ -390,6 +390,18 @@ class PersistenceAndLineageTests(unittest.TestCase):
             self.assertEqual([e["outcome"] for e in again.audit.entries()], ["committed", "committed", "rejected"])
             self.assertTrue(again.audit.verify())
 
+    def test_append_after_unterminated_last_line_keeps_chain_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            log = AuditLog(path)
+            log.append({"outcome": "committed"})
+            path.write_bytes(path.read_bytes().rstrip(b"\n"))
+            reloaded = AuditLog(path)
+            reloaded.append({"outcome": "committed"})
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 2)
+            self.assertTrue(reloaded.verify())
+            self.assertEqual(len(AuditLog(path)), 2)
+
     def test_action_lineage_feeds_impact_analysis(self):
         graph = build_metatron_lineage(LineageGraph(schema=create_metatron_registry().schema, clock=FakeClock()))
         register_action_lineage(graph, metatron_action_types())
