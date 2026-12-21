@@ -389,7 +389,12 @@ class AuditLog:
     def append(self, record: Mapping[str, Any]) -> dict[str, Any]:
         if record.get("outcome") not in OUTCOMES:
             raise AuditLogError(f"outcome must be one of {OUTCOMES}")
-        entry = copy.deepcopy(dict(record))
+        try:
+            # Round-trip through JSON so the in-memory entry is exactly what a
+            # reload from disk yields (int keys -> str, tuples -> lists).
+            entry = json.loads(json.dumps(dict(record), allow_nan=False))
+        except (TypeError, ValueError) as exc:
+            raise AuditLogError(f"audit record is not JSON-serialisable: {exc}") from None
         for reserved in ("format", "seq", "at", "prev_hash", "hash"):
             entry.pop(reserved, None)
         entry.update(format=AUDIT_FORMAT, seq=len(self._entries) + 1, at=self._clock(), prev_hash=self.head)

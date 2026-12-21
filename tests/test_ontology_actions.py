@@ -338,6 +338,22 @@ class AuditLogTests(unittest.TestCase):
                 AuditLog(path)
 
 
+class AuditLogNormalisationTests(unittest.TestCase):
+    def test_entry_matches_reload_and_bad_records_raise_audit_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            log = AuditLog(path)
+            entry = log.append({"outcome": "denied", "x": {1: "a"}, "t": (1, 2)})
+            self.assertEqual(entry["x"], {"1": "a"})
+            self.assertEqual(entry["t"], [1, 2])
+            self.assertEqual(AuditLog(path).entries(), log.entries())
+            for bad in (object(), float("nan"), {(2,): 3}):
+                with self.assertRaises(AuditLogError):
+                    log.append({"outcome": "denied", "x": bad})
+            self.assertEqual(len(log), 1)
+            self.assertTrue(log.verify())
+
+
 class PersistenceAndLineageTests(unittest.TestCase):
     def test_committed_actions_persist_and_audit_survives_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
