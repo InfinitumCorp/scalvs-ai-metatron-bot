@@ -166,3 +166,13 @@ python -m unittest discover -s tests -v
 
 The same command works in an unpacked source distribution. It carries the
 tests, fixtures, scripts and pins, never the downloaded datasets.
+
+## Ontology
+
+A Databricks Unity-style ontology layer (object/link/metric registry, lineage,
+governed actions with audit log, query engine, REST/MCP-style agent surface and
+`ontology` CLI) lives in `scalvs_metatron/ontology*.py`. See
+[docs/ONTOLOGY.md](docs/ONTOLOGY.md).
+
+Run the tests with `python -m unittest discover -s tests`. Install
+`pip install -e .[test]` to also run the pytest-based persistence tests.
