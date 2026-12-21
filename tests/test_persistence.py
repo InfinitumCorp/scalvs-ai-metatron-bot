@@ -31,3 +31,35 @@ def test_non_object_rejected(tmp_path):
     f.write_text(json.dumps([1]), encoding="utf-8")
     with pytest.raises(OntologyPersistenceError, match="object"):
         OntologyPersistence(f).load()
+
+
+def test_failed_serialization_keeps_previous_file(tmp_path):
+    f = tmp_path / "o.json"
+    p = OntologyPersistence(f)
+    p.save({"a": 1})
+    with pytest.raises(ValueError):
+        p.save({"a": float("nan")})
+    assert p.load() == {"a": 1}
+    assert [x.name for x in tmp_path.iterdir()] == ["o.json"]
+
+
+def test_failed_replace_cleans_up_temp_and_keeps_previous_file(tmp_path, monkeypatch):
+    f = tmp_path / "o.json"
+    p = OntologyPersistence(f)
+    p.save({"a": 1})
+
+    def boom(src, dst):
+        raise PermissionError("replace denied")
+
+    monkeypatch.setattr("scalvs_metatron.persistence.os.replace", boom)
+    with pytest.raises(PermissionError):
+        p.save({"a": 2})
+    monkeypatch.undo()
+    assert p.load() == {"a": 1}
+    assert [x.name for x in tmp_path.iterdir()] == ["o.json"]
+
+
+def test_save_creates_missing_parent_directories(tmp_path):
+    p = OntologyPersistence(tmp_path / "x" / "y" / "o.json")
+    p.save({"k": "v"})
+    assert p.load() == {"k": "v"}
