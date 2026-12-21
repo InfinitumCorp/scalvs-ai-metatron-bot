@@ -432,5 +432,14 @@ class PersistenceAndLineageTests(unittest.TestCase):
         self.assertIn(node_id("action", "tag_intent"), upstream)
 
 
+class AuditLogClockTests(unittest.TestCase):
+    def test_non_finite_clock_raises_audit_error_and_leaves_log_untouched(self):
+        for bad in (float("nan"), float("inf"), None, "now"):
+            log = AuditLog(clock=lambda bad=bad: bad)
+            with self.assertRaises(AuditLogError):
+                log.append({"outcome": "committed"})
+            self.assertEqual(len(log), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

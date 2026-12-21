@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -424,7 +425,10 @@ class AuditLog:
             raise AuditLogError(f"audit record is not JSON-serialisable: {exc}") from None
         for reserved in ("format", "seq", "at", "prev_hash", "hash"):
             entry.pop(reserved, None)
-        entry.update(format=AUDIT_FORMAT, seq=len(self._entries) + 1, at=self._clock(), prev_hash=self.head)
+        at = self._clock()
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+            raise AuditLogError(f"audit clock must return a finite number, got {at!r}")
+        entry.update(format=AUDIT_FORMAT, seq=len(self._entries) + 1, at=at, prev_hash=self.head)
         entry["hash"] = _entry_hash(entry)
         line = json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if self.path is not None:
