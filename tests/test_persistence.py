@@ -63,3 +63,17 @@ def test_save_creates_missing_parent_directories(tmp_path):
     p = OntologyPersistence(tmp_path / "x" / "y" / "o.json")
     p.save({"k": "v"})
     assert p.load() == {"k": "v"}
+
+
+def test_save_fsyncs_parent_directory_after_replace(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("directories cannot be opened for fsync on Windows")
+    events = []
+    real_replace, real_fsync = os.replace, os.fsync
+    monkeypatch.setattr("scalvs_metatron.persistence.os.replace", lambda a, b: (events.append("replace"), real_replace(a, b))[1])
+    monkeypatch.setattr("scalvs_metatron.persistence.os.fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    OntologyPersistence(tmp_path / "o.json").save({"a": 1})
+    assert events == ["fsync", "replace", "fsync"]
