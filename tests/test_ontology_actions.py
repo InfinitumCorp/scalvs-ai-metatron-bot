@@ -311,6 +311,20 @@ class AuditLogTests(unittest.TestCase):
         log._entries[0]["action"] = "y"
         self.assertFalse(log.verify())
 
+    def test_binary_and_deeply_nested_files_raise_audit_log_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            path.write_bytes(b"\xff\xfe\x00garbage\n")
+            with self.assertRaises(AuditLogError):
+                AuditLog(path)
+            path.write_text("[" * 200000 + "\n", encoding="utf-8")
+            with self.assertRaises(AuditLogError):
+                AuditLog(path)
+            log = AuditLog(Path(tmp) / "ok.jsonl")
+            log.append({"outcome": "committed"})
+            (Path(tmp) / "ok.jsonl").write_bytes(b"\xff\xfe")
+            self.assertFalse(log.verify())
+
     def test_file_round_trip_and_tamper_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "audit" / "ontology-audit.jsonl"

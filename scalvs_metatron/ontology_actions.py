@@ -364,12 +364,16 @@ class AuditLog:
 
     def _load(self) -> None:
         assert self.path is not None
-        for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise AuditLogError(f"{self.path}: not valid UTF-8") from None
+        for number, line in enumerate(text.splitlines(), 1):
             if not line.strip():
                 continue
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise AuditLogError(f"{self.path}:{number}: not valid JSON") from None
             if not isinstance(entry, dict):
                 raise AuditLogError(f"{self.path}:{number}: entry must be an object")
