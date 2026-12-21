@@ -177,3 +177,79 @@ deny by default, any matching deny wins, allows grant columns.
     `PolicyRule` granting it (nothing is allowed by default), and call
     `register_action_lineage` so impact analysis covers it.
 - Tests: `tests/test_ontology_actions.py`.
+- `scalvs_metatron/ontology_api.py` - the agent-facing surface over one
+  registry, policy set, lineage graph and audit log. Three equivalent views:
+  - **REST-style dispatch.** `OntologyService.handle(principal, method, path,
+    body=None, query=None) -> (status, body)`. Bodies are `{"ok": true, ...}`
+    on success and `{"ok": false, "error": {"code", "message"}}` on failure.
+    Routes:
+
+    | Method | Path | Purpose |
+    | --- | --- | --- |
+    | GET | `/ontology/schema` | Object types, link types and metric definitions visible to the caller |
+    | GET | `/ontology/objects/<type>?where=<json>&limit=<n>` | Filtered, policy-masked search |
+    | GET | `/ontology/objects/<type>/<object_id or primary key>` | One masked object |
+    | GET | `/ontology/metrics` | Governed metrics the caller may read |
+    | GET | `/ontology/metrics/<name>?where=<json>&group_by=<a,b>` | Evaluate a metric (value, or `rows` with `group_by`) |
+    | GET | `/ontology/lineage/<kind>:<name>?view=impact\|upstream\|downstream\|edges&max_depth=<n>` | Lineage and impact analysis |
+    | GET | `/ontology/graph/neighbours/<object_id>?link_types=a,b&direction=both\|out\|in&object_type=<type>` | One-hop neighbours |
+    | GET | `/ontology/graph/expand/<object_id>?max_depth=<n>&link_types=&direction=` | Bounded BFS reachability |
+    | GET | `/ontology/graph/paths/<source_id>/<target_id>?max_depth=<n>&limit=<n>&link_types=&direction=` | Cycle-free paths, shortest first |
+    | GET | `/ontology/tools` | MCP-style tool descriptors |
+    | POST | `/ontology/tools/<tool_name>` | Call a tool (body = its arguments) |
+    | POST | `/ontology/actions/<action_name>` | Run a governed action |
+    | GET | `/ontology/audit?outcome=&action=&principal=&limit=<n>` | Audit entries (admin role only) |
+
+    Status codes: 200 committed/dry_run/read, 400 rejected or invalid
+    arguments, 401 unauthenticated (HTTP adapter), 403 policy denial, 404
+    unknown route/type/object/node/metric, 405 wrong method, 413 body too
+    large. Action bodies are `{"object_id" | "object_key", "params": {...},
+    "dry_run": bool}` and answer `{"ok": <result.ok>, "result":
+    ActionResult.to_dict()}`; denials answer 403 and rejected actions 400
+    (including precondition failures and unknown actions). Query values that
+    are lists may be given comma-separated or as a JSON array; `where` is a
+    JSON object of property equals-value filters.
+  - **Governance on reads.** Every read route runs through the same
+    `PolicySet`: rows hidden by policy are dropped from searches and
+    traversal results (and answer 404 on direct lookup so their existence is
+    not disclosed); columns the caller may not see are stripped before
+    results leave the service; a `where` on a masked column matches nothing
+    rather than revealing hidden values. Traversal (`neighbours`, `expand`,
+    `find_paths`) runs over a policy-filtered view of the graph, so paths
+    never route through hidden objects and hidden ids never appear as `via`
+    hops. Schema metadata, metric listings and tool descriptors are filtered
+    to the types the caller can read; guests get 403. The audit log requires
+    the `admin` role.
+  - **MCP-style tools.** `describe_tools()` returns sorted descriptors
+    `{name, description, input_schema}`: `ontology.describe_schema`,
+    `ontology.search_objects`, `ontology.get_object`, `ontology.list_metrics`,
+    `ontology.evaluate_metric`, `ontology.neighbours`, `ontology.expand`,
+    `ontology.find_paths`, `ontology.impact_analysis`, `ontology.audit_log`,
+    plus one `ontology.<action>` per registered Action Type (its parameters
+    are top-level arguments next to `object_id` / `object_key` / `dry_run`).
+    `call_tool(principal, name, arguments) -> (status, body)` runs one with
+    the same validation, policy checks, dry-run and audit trail as the REST
+    routes; unknown tools/arguments answer 404/400.
+  - **HTTP adapter.** `make_handler(service, authenticate, max_body=1 MiB)`
+    returns a stdlib `BaseHTTPRequestHandler`; `make_http_server(...,
+    host="127.0.0.1", port=0)` / `serve(...)` wrap it in a threaded server.
+    `authenticate(headers)` maps request headers (lower-cased names) to a
+    `Principal`; returning anything else, or raising, is a 401. There is no
+    built-in header-trusting auth: the deployer supplies authentication.
+    Request bodies are capped (413 beyond the limit), invalid JSON is 400,
+    request lines and bodies are not logged, and the default bind address is
+    loopback only.
+  - **Wiring.** `create_metatron_service(store_path=None, audit_path=None,
+    lineage_path=None, policies=None)` builds the Metatron domain (schema,
+    seeded actions and policies, seeded lineage plus action lineage),
+    optionally file-backed by the atomic JSON store and the JSONL audit log.
+    `OntologyService(registry, engine, lineage)` works with any registry that
+    has a schema; the engine must act on the same registry.
+  - **Extend:** declare an Object Type / Link Type / Metric in the schema,
+    seed it with `registry.register_object` / `register_link`, add an
+    `ActionType` + `PolicyRule` for governed writes, and it is immediately
+    visible through the REST routes and the tool descriptors. New read tools
+    are one entry in `_READ_TOOLS` plus a payload method.
+- Tests: `tests/test_ontology_api.py` (routes, governance/masking, traversal
+  filtering, metrics, lineage, actions, tools, audit, persistence round trip
+  and the HTTP adapter over a real loopback socket).
