@@ -325,6 +325,14 @@ class AuditLogTests(unittest.TestCase):
             (Path(tmp) / "ok.jsonl").write_bytes(b"\xff\xfe")
             self.assertFalse(log.verify())
 
+    def test_verify_false_when_log_file_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            log = AuditLog(path, clock=FakeClock())
+            log.append({"outcome": "committed"})
+            path.unlink()
+            self.assertFalse(log.verify())
+
     def test_file_round_trip_and_tamper_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "audit" / "ontology-audit.jsonl"

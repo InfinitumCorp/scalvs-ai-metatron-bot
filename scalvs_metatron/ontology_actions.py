@@ -479,9 +479,9 @@ class AuditLog:
         if self.path is not None:
             try:
                 AuditLog(self.path)
-            except (AuditLogError, OSError):
+                on_disk = [l for l in self.path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            except (AuditLogError, OSError, UnicodeDecodeError):
                 return False
-            on_disk = [l for l in self.path.read_text(encoding="utf-8").splitlines() if l.strip()]
             if len(on_disk) != len(self._entries):
                 return False
             if on_disk and json.loads(on_disk[-1]).get("hash") != self.head:
