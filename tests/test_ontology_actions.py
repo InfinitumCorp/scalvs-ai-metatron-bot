@@ -125,6 +125,13 @@ class ActionPipelineTests(unittest.TestCase):
         self.assertEqual(entry["changes"]["status"], {"before": "open", "after": "closed"})
         self.assertEqual(entry["hash"], res.audit_hash)
 
+    def test_mixed_type_param_keys_are_rejected_and_audited(self):
+        res = self.engine.apply(ADMIN, "close_session", object_key="s1", params={1: "a", "x": 2})
+        self.assertEqual(res.outcome, "rejected")
+        self.assertIn("no parameters", res.reason)
+        self.assertEqual(self.engine.audit.entries()[-1]["outcome"], "rejected")
+        self.assertEqual(props(self.engine, "BotSession", "s1")["status"], "open")
+
     def test_dry_run_returns_plan_without_committing(self):
         before = dict(props(self.engine, "BotSession", "s1"))
         res = self.engine.apply(ADMIN, "close_session", object_key="s1", params={"resolved": False}, dry_run=True)

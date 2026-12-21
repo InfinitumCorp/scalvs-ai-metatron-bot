@@ -645,7 +645,7 @@ class ActionEngine:
 
     @staticmethod
     def _check_params(action: ActionType, params: Mapping[str, Any]) -> None:
-        unknown = sorted(set(params) - {p.name for p in action.params})
+        unknown = sorted((k for k in params if k not in {p.name for p in action.params}), key=repr)
         if unknown:
             raise _Rejected(f"action {action.name!r} has no parameters {unknown}")
         for param in action.params:
