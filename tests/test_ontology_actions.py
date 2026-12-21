@@ -125,6 +125,13 @@ class ActionPipelineTests(unittest.TestCase):
         self.assertEqual(entry["changes"]["status"], {"before": "open", "after": "closed"})
         self.assertEqual(entry["hash"], res.audit_hash)
 
+    def test_mixed_type_param_keys_are_rejected_and_audited(self):
+        res = self.engine.apply(ADMIN, "close_session", object_key="s1", params={1: "a", "x": 2})
+        self.assertEqual(res.outcome, "rejected")
+        self.assertIn("no parameters", res.reason)
+        self.assertEqual(self.engine.audit.entries()[-1]["outcome"], "rejected")
+        self.assertEqual(props(self.engine, "BotSession", "s1")["status"], "open")
+
     def test_dry_run_returns_plan_without_committing(self):
         before = dict(props(self.engine, "BotSession", "s1"))
         res = self.engine.apply(ADMIN, "close_session", object_key="s1", params={"resolved": False}, dry_run=True)
@@ -290,6 +297,11 @@ class AuditLogTests(unittest.TestCase):
         self.assertTrue(log.verify())
         with self.assertRaises(AuditLogError):
             log.append({"outcome": "whatever"})
+        for bad in (None, ["outcome"], "ok"):
+            with self.subTest(record=bad):
+                with self.assertRaises(AuditLogError):
+                    log.append(bad)
+        self.assertEqual(len(log), 2)
 
     def test_entries_are_immutable_copies(self):
         log = AuditLog()
@@ -305,6 +317,28 @@ class AuditLogTests(unittest.TestCase):
         log.append({"outcome": "committed", "action": "x"})
         log._entries[0]["action"] = "y"
         self.assertFalse(log.verify())
+
+    def test_binary_and_deeply_nested_files_raise_audit_log_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            path.write_bytes(b"\xff\xfe\x00garbage\n")
+            with self.assertRaises(AuditLogError):
+                AuditLog(path)
+            path.write_text("[" * 200000 + "\n", encoding="utf-8")
+            with self.assertRaises(AuditLogError):
+                AuditLog(path)
+            log = AuditLog(Path(tmp) / "ok.jsonl")
+            log.append({"outcome": "committed"})
+            (Path(tmp) / "ok.jsonl").write_bytes(b"\xff\xfe")
+            self.assertFalse(log.verify())
+
+    def test_verify_false_when_log_file_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            log = AuditLog(path, clock=FakeClock())
+            log.append({"outcome": "committed"})
+            path.unlink()
+            self.assertFalse(log.verify())
 
     def test_file_round_trip_and_tamper_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,6 +372,22 @@ class AuditLogTests(unittest.TestCase):
                 AuditLog(path)
 
 
+class AuditLogNormalisationTests(unittest.TestCase):
+    def test_entry_matches_reload_and_bad_records_raise_audit_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            log = AuditLog(path)
+            entry = log.append({"outcome": "denied", "x": {1: "a"}, "t": (1, 2)})
+            self.assertEqual(entry["x"], {"1": "a"})
+            self.assertEqual(entry["t"], [1, 2])
+            self.assertEqual(AuditLog(path).entries(), log.entries())
+            for bad in (object(), float("nan"), {(2,): 3}):
+                with self.assertRaises(AuditLogError):
+                    log.append({"outcome": "denied", "x": bad})
+            self.assertEqual(len(log), 1)
+            self.assertTrue(log.verify())
+
+
 class PersistenceAndLineageTests(unittest.TestCase):
     def test_committed_actions_persist_and_audit_survives_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -355,6 +405,30 @@ class PersistenceAndLineageTests(unittest.TestCase):
             self.assertEqual([e["outcome"] for e in again.audit.entries()], ["committed", "committed", "rejected"])
             self.assertTrue(again.audit.verify())
 
+    def test_append_after_unterminated_last_line_keeps_chain_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            log = AuditLog(path)
+            log.append({"outcome": "committed"})
+            path.write_bytes(path.read_bytes().rstrip(b"\n"))
+            reloaded = AuditLog(path)
+            reloaded.append({"outcome": "committed"})
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 2)
+            self.assertTrue(reloaded.verify())
+            self.assertEqual(len(AuditLog(path)), 2)
+
+    def test_stale_log_refuses_to_fork_the_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            first, second = AuditLog(path), AuditLog(path)
+            first.append({"outcome": "committed", "pad": "x" * 20000})
+            with self.assertRaises(AuditLogError):
+                second.append({"outcome": "committed"})
+            self.assertEqual(len(AuditLog(path)), 1)
+            fresh = AuditLog(path)
+            fresh.append({"outcome": "committed"})
+            self.assertTrue(fresh.verify())
+
     def test_action_lineage_feeds_impact_analysis(self):
         graph = build_metatron_lineage(LineageGraph(schema=create_metatron_registry().schema, clock=FakeClock()))
         register_action_lineage(graph, metatron_action_types())
@@ -363,6 +437,15 @@ class PersistenceAndLineageTests(unittest.TestCase):
         self.assertIn(node_id("consumer", "agent.metatron"), impact["by_kind"]["consumer"])
         upstream = [n["id"] for n in graph.upstream(node_id("field", "Message.intent"))]
         self.assertIn(node_id("action", "tag_intent"), upstream)
+
+
+class AuditLogClockTests(unittest.TestCase):
+    def test_non_finite_clock_raises_audit_error_and_leaves_log_untouched(self):
+        for bad in (float("nan"), float("inf"), None, "now"):
+            log = AuditLog(clock=lambda bad=bad: bad)
+            with self.assertRaises(AuditLogError):
+                log.append({"outcome": "committed"})
+            self.assertEqual(len(log), 0)
 
 
 if __name__ == "__main__":

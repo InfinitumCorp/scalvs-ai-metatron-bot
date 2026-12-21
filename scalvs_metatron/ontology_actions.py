@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -346,6 +347,27 @@ def _entry_hash(entry: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _last_line_hash(handle: Any, size: int) -> str | None:
+    """Hash recorded on the last non-blank line of an open audit file, else None."""
+    window = 8192
+    while True:
+        start = max(0, size - window)
+        handle.seek(start)
+        lines = handle.read(size - start).split(b"\n")
+        if start:
+            lines = lines[1:]  # first piece may be a partial line
+        lines = [l for l in lines if l.strip()]
+        if lines and (start == 0 or len(lines) > 1 or window >= size):
+            try:
+                value = json.loads(lines[-1]).get("hash")
+            except (ValueError, RecursionError, AttributeError):
+                return None
+            return value if isinstance(value, str) else None
+        if start == 0:
+            return None
+        window *= 2
+
+
 class AuditLog:
     """Append-only, SHA-256 hash-chained audit log, optionally persisted as JSONL.
 
@@ -364,12 +386,16 @@ class AuditLog:
 
     def _load(self) -> None:
         assert self.path is not None
-        for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise AuditLogError(f"{self.path}: not valid UTF-8") from None
+        for number, line in enumerate(text.splitlines(), 1):
             if not line.strip():
                 continue
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise AuditLogError(f"{self.path}:{number}: not valid JSON") from None
             if not isinstance(entry, dict):
                 raise AuditLogError(f"{self.path}:{number}: entry must be an object")
@@ -387,18 +413,40 @@ class AuditLog:
         return self._entries[-1]["hash"] if self._entries else GENESIS_HASH
 
     def append(self, record: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(record, Mapping):
+            raise AuditLogError("audit record must be a mapping")
         if record.get("outcome") not in OUTCOMES:
             raise AuditLogError(f"outcome must be one of {OUTCOMES}")
-        entry = copy.deepcopy(dict(record))
+        try:
+            # Round-trip through JSON so the in-memory entry is exactly what a
+            # reload from disk yields (int keys -> str, tuples -> lists).
+            entry = json.loads(json.dumps(dict(record), allow_nan=False))
+        except (TypeError, ValueError) as exc:
+            raise AuditLogError(f"audit record is not JSON-serialisable: {exc}") from None
         for reserved in ("format", "seq", "at", "prev_hash", "hash"):
             entry.pop(reserved, None)
-        entry.update(format=AUDIT_FORMAT, seq=len(self._entries) + 1, at=self._clock(), prev_hash=self.head)
+        at = self._clock()
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+            raise AuditLogError(f"audit clock must return a finite number, got {at!r}")
+        entry.update(format=AUDIT_FORMAT, seq=len(self._entries) + 1, at=at, prev_hash=self.head)
         entry["hash"] = _entry_hash(entry)
         line = json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if self.path is not None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.path, "a", encoding="utf-8", newline="\n") as handle:
-                handle.write(line + "\n")
+            with open(self.path, "a+b") as handle:
+                size = handle.seek(0, os.SEEK_END)
+                # Another writer (or an edit) may have moved the file on since
+                # it was loaded; appending would fork the hash chain.
+                if _last_line_hash(handle, size) != (self.head if self._entries else None):
+                    raise AuditLogError(f"{self.path}: file changed since it was loaded; reopen the log")
+                # A last line without its newline would fuse with this record.
+                prefix = b""
+                if size:
+                    handle.seek(size - 1)
+                    if handle.read(1) != b"\n":
+                        prefix = b"\n"
+                handle.seek(0, os.SEEK_END)
+                handle.write(prefix + line.encode("utf-8") + b"\n")
                 handle.flush()
                 os.fsync(handle.fileno())
         self._entries.append(entry)
@@ -435,9 +483,9 @@ class AuditLog:
         if self.path is not None:
             try:
                 AuditLog(self.path)
-            except (AuditLogError, OSError):
+                on_disk = [l for l in self.path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            except (AuditLogError, OSError, UnicodeDecodeError):
                 return False
-            on_disk = [l for l in self.path.read_text(encoding="utf-8").splitlines() if l.strip()]
             if len(on_disk) != len(self._entries):
                 return False
             if on_disk and json.loads(on_disk[-1]).get("hash") != self.head:
@@ -597,7 +645,7 @@ class ActionEngine:
 
     @staticmethod
     def _check_params(action: ActionType, params: Mapping[str, Any]) -> None:
-        unknown = sorted(set(params) - {p.name for p in action.params})
+        unknown = sorted((k for k in params if k not in {p.name for p in action.params}), key=repr)
         if unknown:
             raise _Rejected(f"action {action.name!r} has no parameters {unknown}")
         for param in action.params:

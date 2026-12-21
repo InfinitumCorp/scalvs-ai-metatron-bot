@@ -52,6 +52,7 @@ class SettingsWriteTests(unittest.TestCase):
         self.assertEqual(self.target.read_text(encoding="utf-8"), original)
         self.assertEqual(self.leftovers(), [])
 
+    @unittest.skipIf(os.name == "nt", "Windows does not keep POSIX mode bits")
     def test_temporary_file_is_never_readable_by_others(self) -> None:
         previous = os.umask(0)
         self.addCleanup(os.umask, previous)

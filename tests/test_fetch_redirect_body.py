@@ -44,8 +44,11 @@ class RedirectBodyTest(unittest.TestCase):
         server = _Recording((_redirect(ALLOWED, b"x" * BODY_BYTES), b""), (OK, b""))
         with server.patch():
             self.assertEqual(_transport(60).read_text(URL), "sum")
-        # At most what read-ahead buffering takes along with the headers.
-        self.assertLess(server.raw._fast.tell(), 64 * 1024)
+        # At most what read-ahead buffering takes along with the headers; the
+        # buffer size is interpreter-dependent (128 KiB from Python 3.14), but
+        # must stay far below the 4 MiB body.
+        self.assertLessEqual(server.raw._fast.tell(), max(64 * 1024, io.DEFAULT_BUFFER_SIZE))
+        self.assertLess(server.raw._fast.tell(), BODY_BYTES // 8)
 
     def test_redirect_with_a_cut_off_body_is_still_followed(self) -> None:
         server = Server((_redirect(ALLOWED, b"short"), b""), (OK, b""))
