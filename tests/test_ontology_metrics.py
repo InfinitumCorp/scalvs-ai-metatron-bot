@@ -185,6 +185,13 @@ class SearchTests(unittest.TestCase):
         with self.assertRaises(OntologySchemaError):
             search_objects(self.registry, "BotSession", limit=True)
 
+    def test_limit_zero_and_non_dict_where(self):
+        self.assertEqual(search_objects(self.registry, "BotSession", limit=0), [])
+        with self.assertRaises(OntologySchemaError):
+            search_objects(self.registry, "BotSession", ["status"])
+        with self.assertRaises(OntologySchemaError):
+            search_objects(self.registry, "BotSession", limit="3")
+
 
 if __name__ == "__main__":
     unittest.main()
