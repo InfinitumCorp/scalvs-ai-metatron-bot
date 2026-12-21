@@ -17,6 +17,28 @@ class OntologyPersistenceError(OSError):
     """The ontology file could not be read or is not valid ontology JSON."""
 
 
+def _fsync_directory(directory: Path) -> None:
+    """Flush the rename itself to disk so it survives power loss (POSIX only).
+
+    Best effort: platforms that cannot open or fsync a directory (Windows)
+    are skipped, since the file contents are already durable.
+    """
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-finite number {name} is not allowed")
+
+
 class OntologyPersistence:
     def __init__(self, storage_path: str | os.PathLike[str]):
         path = Path(storage_path)
@@ -41,15 +63,18 @@ class OntologyPersistence:
             except OSError:
                 pass
             raise
+        _fsync_directory(directory)
 
     def load(self) -> dict[str, Any]:
         try:
             text = self.storage_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
+        except UnicodeDecodeError as exc:
+            raise OntologyPersistenceError(f"{self.storage_path}: not valid UTF-8: {exc}") from None
         try:
-            data = json.loads(text)
-        except ValueError as exc:
+            data = json.loads(text, parse_constant=_reject_constant)
+        except (ValueError, RecursionError) as exc:
             raise OntologyPersistenceError(f"{self.storage_path}: not valid JSON: {exc}") from None
         if not isinstance(data, dict):
             raise OntologyPersistenceError(f"{self.storage_path}: top level must be an object")
