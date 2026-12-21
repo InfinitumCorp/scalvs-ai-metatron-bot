@@ -35,6 +35,10 @@ def _fsync_directory(directory: Path) -> None:
         os.close(fd)
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-finite number {name} is not allowed")
+
+
 class OntologyPersistence:
     def __init__(self, storage_path: str | os.PathLike[str]):
         path = Path(storage_path)
@@ -69,7 +73,7 @@ class OntologyPersistence:
         except UnicodeDecodeError as exc:
             raise OntologyPersistenceError(f"{self.storage_path}: not valid UTF-8: {exc}") from None
         try:
-            data = json.loads(text)
+            data = json.loads(text, parse_constant=_reject_constant)
         except (ValueError, RecursionError) as exc:
             raise OntologyPersistenceError(f"{self.storage_path}: not valid JSON: {exc}") from None
         if not isinstance(data, dict):

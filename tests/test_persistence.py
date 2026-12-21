@@ -77,3 +77,11 @@ def test_save_fsyncs_parent_directory_after_replace(tmp_path, monkeypatch):
     monkeypatch.setattr("scalvs_metatron.persistence.os.fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
     OntologyPersistence(tmp_path / "o.json").save({"a": 1})
     assert events == ["fsync", "replace", "fsync"]
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_numbers_rejected_on_load(tmp_path, literal):
+    path = tmp_path / "o.json"
+    path.write_text('{"a": %s}' % literal, encoding="utf-8")
+    with pytest.raises(OntologyPersistenceError, match="not valid JSON"):
+        OntologyPersistence(path).load()
