@@ -112,12 +112,13 @@ class HeaderDeadlineTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 0.8)
 
     def test_redirect_hops_share_one_deadline(self) -> None:
-        # Each hop takes about 0.2s, inside the 0.3s limit on its own.
+        # Each hop takes about 0.4s, inside the 0.7s limit on its own; two hops
+        # (0.8s) do not fit. Wide margins keep this stable on loaded hosts.
         hop = REDIRECT[-20:]
         server = Server(
-            (REDIRECT[:-20], hop), (REDIRECT[:-20], hop), (b"", OK), pause=0.01
+            (REDIRECT[:-20], hop), (REDIRECT[:-20], hop), (b"", OK), pause=0.02
         )
-        self._assert_stopped(server, seconds=0.3)
+        self._assert_stopped(server, seconds=0.7)
         self.assertEqual(server.connections, 2)
 
     def test_redirected_download_within_the_deadline_is_complete(self) -> None:
