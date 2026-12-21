@@ -138,6 +138,21 @@ def _parser() -> argparse.ArgumentParser:
     status.add_argument("--lock", type=path_argument, help="Lockfile to check against.")
     status.add_argument("--dest", type=path_argument, help="Dataset directory to check.")
 
+    ontology = commands.add_parser(
+        "ontology",
+        help="Query the ontology or run governed actions. JSON Lines in, JSON Lines out.",
+        description=(
+            "Each input line is {\"principal\": {\"id\", \"roles\", \"attributes\"}, and either "
+            "\"tool\" + \"arguments\" or \"method\" + \"path\" (+ \"body\")}. "
+            "Each output line is {\"status\", \"body\"}."
+        ),
+    )
+    ontology.add_argument("--input", metavar="FILE", default="-", help="JSON Lines file, or - for stdin.")
+    ontology.add_argument("--store", type=path_argument, help="Ontology JSON store (persists registry).")
+    ontology.add_argument("--audit", type=path_argument, help="Append-only hash-chained audit log.")
+    ontology.add_argument("--lineage", type=path_argument, help="Lineage graph JSON store.")
+    ontology.add_argument("--tools", action="store_true", help="Print the tool descriptors and exit.")
+
     fetch = commands.add_parser(
         "fetch",
         help="Download the pinned v2fly datasets and verify their checksums.",
@@ -350,17 +365,78 @@ def _run_batch(stream: BinaryIO, args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def _run_ontology(args: argparse.Namespace) -> int:
+    """Serve ontology requests from JSON Lines. A bad line is reported; the rest run."""
+    from scalvs_metatron.ontology_actions import Principal
+    from scalvs_metatron.ontology_api import create_metatron_service
+
+    service = create_metatron_service(args.store, args.audit, args.lineage)
+    if args.tools:
+        _emit(_encode({"tools": service.describe_tools()}))
+        return 0
+    if args.input == "-" and sys.stdin is None:
+        print("error: --input -: stdin is closed", file=sys.stderr)
+        return 1
+    source = nullcontext(sys.stdin.buffer) if args.input == "-" else open(args.input, "rb")
+    failures = 0
+    with source as stream:
+        for number, raw in enumerate(_bounded_lines(stream), start=1):
+            try:
+                if raw is None:
+                    raise ValueError("line is too long")
+                if not raw.strip():
+                    continue
+                request = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+                if not isinstance(request, dict):
+                    raise ValueError("request must be a JSON object")
+                who = request.get("principal")
+                if not isinstance(who, dict) or not isinstance(who.get("id"), str):
+                    raise ValueError("principal.id is required")
+                roles = who.get("roles", [])
+                attrs = who.get("attributes", {})
+                if not isinstance(roles, list) or not all(isinstance(r, str) for r in roles):
+                    raise ValueError("principal.roles must be a list of strings")
+                if not isinstance(attrs, dict):
+                    raise ValueError("principal.attributes must be an object")
+                principal = Principal(who["id"], tuple(roles), attrs)
+                if "tool" in request:
+                    status, body = service.call_tool(principal, request["tool"], request.get("arguments"))
+                elif "method" in request and "path" in request:
+                    status, body = service.handle(
+                        principal, request["method"], request["path"], request.get("body"), request.get("query")
+                    )
+                else:
+                    raise ValueError("request needs tool or method+path")
+                output = _encode({"status": status, "body": body})
+            except (ValueError, TypeError, RecursionError, UnicodeDecodeError) as exc:
+                print(f"error: line {number}: {exc}", file=sys.stderr)
+                failures += 1
+                continue
+            _emit(output)
+    return 1 if failures else 0
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"invalid JSON constant {name}")
+
+
 def main(argv: list[str] | None = None) -> int:
     discard_closed_stderr()
     parser = _parser()
     args = parser.parse_args(argv)
-    batch_input = getattr(args, "input", None)
+    batch_input = getattr(args, "input", None) if args.command != "ontology" else None
     if batch_input is not None and (args.ip is not None or args.domain is not None):
         parser.error("--input cannot be combined with --ip or --domain")
     _escape_unprintable_output()
     try:
         if args.command == "status":
             return _print_status(args.config, args.json, args.lock, args.dest)
+        if args.command == "ontology":
+            try:
+                return _run_ontology(args)
+            except OSError as exc:
+                print(f"error: ontology input or output failed: {exc}", file=sys.stderr)
+                return 1
         if args.command == "fetch":
             fetch_datasets(args.lock or geo_lock_path(), args.dest or geo_data_dir())
             return 0
