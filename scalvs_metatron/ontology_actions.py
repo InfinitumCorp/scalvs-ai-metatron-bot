@@ -387,6 +387,8 @@ class AuditLog:
         return self._entries[-1]["hash"] if self._entries else GENESIS_HASH
 
     def append(self, record: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(record, Mapping):
+            raise AuditLogError("audit record must be a mapping")
         if record.get("outcome") not in OUTCOMES:
             raise AuditLogError(f"outcome must be one of {OUTCOMES}")
         try:

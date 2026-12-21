@@ -290,6 +290,11 @@ class AuditLogTests(unittest.TestCase):
         self.assertTrue(log.verify())
         with self.assertRaises(AuditLogError):
             log.append({"outcome": "whatever"})
+        for bad in (None, ["outcome"], "ok"):
+            with self.subTest(record=bad):
+                with self.assertRaises(AuditLogError):
+                    log.append(bad)
+        self.assertEqual(len(log), 2)
 
     def test_entries_are_immutable_copies(self):
         log = AuditLog()
