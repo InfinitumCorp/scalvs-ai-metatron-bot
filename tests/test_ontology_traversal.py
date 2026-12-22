@@ -232,3 +232,13 @@ class ShortestPathEdgeTests(unittest.TestCase):
     def test_outgoing_only_cannot_go_backwards(self):
         r, ids = build()
         self.assertIsNone(shortest_path(r, ids["k1"], ids["s1"], direction="out"))
+
+
+class DirectionValidationTests(unittest.TestCase):
+    def test_bad_direction_rejected(self):
+        r, ids = build()
+        for bad in ("sideways", "", None, 1):
+            with self.assertRaises(OntologySchemaError):
+                neighbours(r, ids["s1"], direction=bad)
+            with self.assertRaises(OntologySchemaError):
+                expand(r, ids["s1"], direction=bad)
