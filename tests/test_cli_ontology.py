@@ -45,6 +45,18 @@ class OntologyCliTest(unittest.TestCase):
         self.assertIn("line 1", err)
         self.assertIn("line 4", err)
 
+    def test_invalid_principal_shapes_rejected(self) -> None:
+        bad = [
+            {"method": "GET", "path": "/ontology/schema"},
+            {"principal": {"id": "a", "roles": "admin"}, "method": "GET", "path": "/x"},
+            {"principal": {"id": "a", "attributes": []}, "method": "GET", "path": "/x"},
+            {"principal": ADMIN},
+        ]
+        code, out, err = run([json.dumps(b) for b in bad])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, [])
+        self.assertEqual(err.count("error: line"), 4)
+
     def test_unknown_tool_is_error_status_not_crash(self) -> None:
         code, out, _ = run([json.dumps({"principal": ADMIN, "tool": "nope", "arguments": {}})])
         self.assertEqual(code, 0)
