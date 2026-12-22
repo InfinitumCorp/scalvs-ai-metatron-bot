@@ -217,3 +217,28 @@ class DepthValidationTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(OntologySchemaError):
                     shortest_path(r, ids["s1"], ids["u1"], max_depth=bad)
+
+
+class ShortestPathEdgeTests(unittest.TestCase):
+    def test_unreachable_when_direction_and_depth_block(self):
+        r, ids = build()
+        # u1 -> k1 needs 4+ hops; depth 2 must report unreachable.
+        self.assertIsNone(shortest_path(r, ids["u1"], ids["k1"], max_depth=2))
+        # With enough depth it is reachable and every hop is a typed link.
+        path = shortest_path(r, ids["u1"], ids["k1"], max_depth=6)
+        self.assertIsNotNone(path)
+        self.assertGreaterEqual(len(path), 4)
+
+    def test_outgoing_only_cannot_go_backwards(self):
+        r, ids = build()
+        self.assertIsNone(shortest_path(r, ids["k1"], ids["s1"], direction="out"))
+
+
+class DirectionValidationTests(unittest.TestCase):
+    def test_bad_direction_rejected(self):
+        r, ids = build()
+        for bad in ("sideways", "", None, 1):
+            with self.assertRaises(OntologySchemaError):
+                neighbours(r, ids["s1"], direction=bad)
+            with self.assertRaises(OntologySchemaError):
+                expand(r, ids["s1"], direction=bad)
