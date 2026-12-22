@@ -142,6 +142,14 @@ class ActionPipelineTests(unittest.TestCase):
         self.assertEqual(props(self.engine, "BotSession", "s1"), before)
         self.assertTrue(self.engine.audit.entries()[-1]["dry_run"])
 
+    def test_dry_run_then_commit_keeps_audit_chain_valid(self):
+        self.engine.apply(ADMIN, "close_session", object_key="s1", params={"resolved": True}, dry_run=True)
+        res = self.engine.apply(ADMIN, "close_session", object_key="s1", params={"resolved": True})
+        self.assertEqual(res.outcome, "committed", res.reason)
+        entries = self.engine.audit.entries()
+        self.assertEqual([e["dry_run"] for e in entries[-2:]], [True, False])
+        self.assertTrue(self.engine.audit.verify())
+
     def test_tag_intent_links_and_retags(self):
         msg = self.engine.registry.find_by_key("Message", "m1")
         res = self.engine.apply(BOT, "tag_intent", object_key="m1", params={"intent_id": "refund"})
