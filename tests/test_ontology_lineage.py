@@ -98,6 +98,15 @@ class GraphTests(unittest.TestCase):
             g.add_edge(x, t)
         self.assertNotIn((c, a), g.edges)
 
+    def test_load_rejects_cyclic_store(self):
+        g, a, t, x, c = chain()
+        data = g.to_dict()
+        back = dict(g.edges[(a, t)])
+        back["upstream"], back["downstream"] = c, a
+        data["edges"] = list(data["edges"]) + [back]
+        with self.assertRaises(LineageError):
+            LineageGraph()._load(data)
+
     def test_edge_idempotent_refreshes_timestamp(self):
         g, a, t, x, c = chain()
         before = dict(g.edges[(a, t)])
