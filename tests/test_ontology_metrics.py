@@ -122,6 +122,13 @@ class MetricEvaluationTests(unittest.TestCase):
         self.assertEqual(evaluate_metric(self.registry, "session_count"), 5)
         self.assertEqual(evaluate_metric(self.registry, "session_count", where={"channel": "web"}), 2)
 
+    def test_rate_metrics_respect_where(self):
+        # telegram closed: s1 s2 s5; resolved: s1 s5
+        self.assertAlmostEqual(
+            evaluate_metric(self.registry, "resolution_rate", where={"channel": "telegram"}), 2 / 3)
+        self.assertAlmostEqual(
+            evaluate_metric(self.registry, "handoff_rate", where={"channel": "web"}), 0.0)
+
     def test_empty_denominator_is_none(self):
         self.assertIsNone(evaluate_metric(self.registry, "tool_call_failure_rate"))
         self.assertIsNone(evaluate_metric(self.registry, "average_turns", where={"channel": "sms"}))
