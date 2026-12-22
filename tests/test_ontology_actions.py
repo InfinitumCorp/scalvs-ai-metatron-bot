@@ -142,6 +142,15 @@ class ActionPipelineTests(unittest.TestCase):
         self.assertEqual(props(self.engine, "BotSession", "s1"), before)
         self.assertTrue(self.engine.audit.entries()[-1]["dry_run"])
 
+    def test_dry_run_close_session_does_not_alter_audit_chain_head_on_state(self):
+        before = dict(props(self.engine, "BotSession", "s1"))
+        n = len(self.engine.audit.entries())
+        res = self.engine.apply(ADMIN, "close_session", object_key="s1", params={"resolved": True}, dry_run=True)
+        self.assertEqual(res.outcome, "dry_run")
+        self.assertEqual(len(self.engine.audit.entries()), n + 1)
+        self.assertEqual(props(self.engine, "BotSession", "s1"), before)
+        self.assertTrue(self.engine.audit.verify())
+
     def test_dry_run_then_commit_keeps_audit_chain_valid(self):
         self.engine.apply(ADMIN, "close_session", object_key="s1", params={"resolved": True}, dry_run=True)
         res = self.engine.apply(ADMIN, "close_session", object_key="s1", params={"resolved": True})
