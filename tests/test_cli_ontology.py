@@ -79,6 +79,23 @@ class OntologyCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(400 <= out[0]["status"] < 500)
 
+    def test_non_object_and_blank_lines(self) -> None:
+        good = json.dumps({"principal": ADMIN, "method": "GET", "path": "/ontology/schema"})
+        code, out, err = run(["[1,2]", "", good])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(out), 1)
+        self.assertIn("line 1", err)
+
+    def test_audit_file_persists_across_runs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            audit = Path(tmp) / "audit.jsonl"
+            req = json.dumps({"principal": ADMIN, "method": "GET", "path": "/ontology/audit"})
+            first = run([req], "--audit", str(audit))
+            second = run([req], "--audit", str(audit))
+            self.assertEqual((first[0], second[0]), (0, 0))
+            self.assertEqual(first[1][0]["status"], 200)
+            self.assertEqual(second[1][0]["status"], 200)
+
 
 if __name__ == "__main__":
     unittest.main()
