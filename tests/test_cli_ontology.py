@@ -99,3 +99,13 @@ class OntologyCliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OntologyCliInputFileTest(unittest.TestCase):
+    def test_missing_input_file_is_clean_error(self) -> None:
+        out, err = StringIO(), StringIO()
+        with TemporaryDirectory() as d, redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["ontology", "--input", str(Path(d) / "nope.jsonl")])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("error", err.getvalue())
