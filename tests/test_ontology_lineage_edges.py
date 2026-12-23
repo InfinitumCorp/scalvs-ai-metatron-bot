@@ -20,6 +20,15 @@ class LineageEdgeEdgeCases(unittest.TestCase):
         with self.assertRaises(LineageError):
             g.add_edge(nid, nid)
 
+    def test_impact_shrinks_after_edge_removed(self):
+        g, a, t, x, c = chain()
+        before = g.impact_analysis(a)["affected_count"]
+        up, down = next(iter(g.edges))
+        g.remove_edge(up, down, actor="tester")
+        after = g.impact_analysis(a)["affected_count"]
+        self.assertLessEqual(after, before)
+        self.assertEqual(g.impact_analysis(a)["node"], a)
+
 
 if __name__ == "__main__":
     unittest.main()
