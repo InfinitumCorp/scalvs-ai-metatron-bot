@@ -57,6 +57,16 @@ class OntologyCliTest(unittest.TestCase):
         self.assertEqual(out, [])
         self.assertEqual(err.count("error: line"), 4)
 
+    def test_non_string_principal_id_and_role_items_rejected(self) -> None:
+        bad = [
+            {"principal": {"id": 5}, "method": "GET", "path": "/ontology/schema"},
+            {"principal": {"id": "a", "roles": ["ok", 3]}, "method": "GET", "path": "/ontology/schema"},
+        ]
+        code, out, err = run([json.dumps(b) for b in bad])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, [])
+        self.assertEqual(err.count("error: line"), 2)
+
     def test_unknown_tool_is_error_status_not_crash(self) -> None:
         code, out, _ = run([json.dumps({"principal": ADMIN, "tool": "nope", "arguments": {}})])
         self.assertEqual(code, 0)
