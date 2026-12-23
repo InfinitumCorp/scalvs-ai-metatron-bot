@@ -242,3 +242,11 @@ class DirectionValidationTests(unittest.TestCase):
                 neighbours(r, ids["s1"], direction=bad)
             with self.assertRaises(OntologySchemaError):
                 expand(r, ids["s1"], direction=bad)
+
+
+class DepthValidationTests(unittest.TestCase):
+    def test_bad_depth_rejected(self):
+        r, ids = build()
+        for bad in (-1, "2", None):
+            with self.assertRaises(OntologySchemaError):
+                expand(r, ids["s1"], max_depth=bad)
