@@ -112,6 +112,16 @@ if __name__ == "__main__":
 
 
 class OntologyCliInputFileTest(unittest.TestCase):
+    def test_tool_call_line_and_missing_route_keys(self) -> None:
+        code, out, err = run([
+            json.dumps({"principal": ADMIN, "tool": "ontology.nope", "arguments": {}}),
+            json.dumps({"principal": ADMIN}),
+        ])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(out), 1)
+        self.assertGreaterEqual(out[0]["status"], 400)
+        self.assertIn("tool or method+path", err)
+
     def test_missing_input_file_is_clean_error(self) -> None:
         out, err = StringIO(), StringIO()
         with TemporaryDirectory() as d, redirect_stdout(out), redirect_stderr(err):

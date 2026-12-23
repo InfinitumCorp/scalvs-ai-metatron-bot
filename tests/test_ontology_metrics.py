@@ -202,3 +202,9 @@ class SearchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_limit_applies_after_filter_in_order(self):
+        found = search_objects(self.registry, "BotSession", {"channel": "telegram"}, limit=2)
+        self.assertEqual([o.properties["session_id"] for o in found], ["s1", "s2"])
+        found = search_objects(self.registry, "BotSession", {"channel": "web"}, limit=1)
+        self.assertEqual([o.properties["session_id"] for o in found], ["s3"])
