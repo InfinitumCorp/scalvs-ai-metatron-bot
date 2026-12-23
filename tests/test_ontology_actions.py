@@ -349,6 +349,16 @@ class AuditLogTests(unittest.TestCase):
             (Path(tmp) / "ok.jsonl").write_bytes(b"\xff\xfe")
             self.assertFalse(log.verify())
 
+    def test_entries_returns_copies_and_head_chain_stays_valid(self):
+        log = AuditLog(clock=FakeClock())
+        log.append({"outcome": "committed", "detail": {"a": 1}})
+        got = log.entries()
+        got[0]["detail"]["a"] = 99
+        got[0]["outcome"] = "tampered"
+        self.assertEqual(log.entries()[0]["detail"]["a"], 1)
+        self.assertEqual(log.entries(outcome="committed")[0]["seq"], 1)
+        self.assertTrue(log.verify())
+
     def test_verify_false_when_log_file_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "audit.jsonl"
