@@ -129,3 +129,16 @@ class OntologyCliInputFileTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(out.getvalue(), "")
         self.assertIn("error", err.getvalue())
+
+
+class OntologyCliInputFileSuccessTest(unittest.TestCase):
+    def test_input_file_serves_requests(self) -> None:
+        out, err = StringIO(), StringIO()
+        with TemporaryDirectory() as d:
+            src = Path(d) / "in.jsonl"
+            src.write_text(json.dumps({"principal": ADMIN, "method": "GET", "path": "/ontology/schema"}) + "\n")
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(["ontology", "--input", str(src)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue().splitlines()[0])["status"], 200)
+        self.assertEqual(err.getvalue(), "")
