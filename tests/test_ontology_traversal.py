@@ -234,6 +234,18 @@ class ShortestPathEdgeTests(unittest.TestCase):
         self.assertIsNone(shortest_path(r, ids["k1"], ids["s1"], direction="out"))
 
 
+class ShortestPathUnknownTests(unittest.TestCase):
+    def test_unknown_target_rejected(self):
+        r, ids = build()
+        with self.assertRaises(OntologySchemaError):
+            shortest_path(r, ids["s1"], "nope:missing")
+
+    def test_unknown_source_rejected(self):
+        r, ids = build()
+        with self.assertRaises(OntologySchemaError):
+            shortest_path(r, "nope:missing", ids["s1"])
+
+
 class DirectionValidationTests(unittest.TestCase):
     def test_bad_direction_rejected(self):
         r, ids = build()
