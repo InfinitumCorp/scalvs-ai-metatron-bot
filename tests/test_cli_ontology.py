@@ -142,3 +142,12 @@ class OntologyCliInputFileSuccessTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out.getvalue().splitlines()[0])["status"], 200)
         self.assertEqual(err.getvalue(), "")
+
+
+class OntologyCliPrecedenceTest(unittest.TestCase):
+    def test_principal_without_roles_is_accepted_and_tool_wins_over_route(self) -> None:
+        line = json.dumps({"principal": {"id": "anon"}, "method": "GET", "path": "/ontology/schema", "tool": "nope.unknown"})
+        code, out, err = run([line])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertGreaterEqual(out[0]["status"], 400)
