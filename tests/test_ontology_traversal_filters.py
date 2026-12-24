@@ -34,3 +34,18 @@ class NeighbourFilterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShortestPathLinkFilterTests(unittest.TestCase):
+    def test_single_link_type_cannot_span_mixed_path(self):
+        from scalvs_metatron.ontology_traversal import shortest_path
+
+        r, ids = build()
+        self.assertIsNotNone(shortest_path(r, ids["u1"], ids["k1"], max_depth=6))
+        used = {link["type"] for link in r.links}
+        self.assertGreater(len(used), 1)
+        for name in used:
+            self.assertIsNone(
+                shortest_path(r, ids["u1"], ids["k1"], max_depth=6, link_types=[name]),
+                name,
+            )
