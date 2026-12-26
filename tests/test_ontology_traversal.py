@@ -262,3 +262,18 @@ class DepthValidationTests(unittest.TestCase):
         for bad in (-1, "2", None):
             with self.assertRaises(OntologySchemaError):
                 expand(r, ids["s1"], max_depth=bad)
+
+
+class FindPathsLimitTests(unittest.TestCase):
+    def test_bad_limit_rejected(self):
+        r, ids = build()
+        for bad in (0, -1, True, "3", None, 10**9):
+            with self.assertRaises(OntologySchemaError):
+                find_paths(r, ids["s1"], ids["i_billing"], limit=bad)
+
+    def test_paths_shortest_first(self):
+        r, ids = build()
+        paths = find_paths(r, ids["u1"], ids["i_billing"], max_depth=6)
+        self.assertTrue(paths)
+        lengths = [len(p) for p in paths]
+        self.assertEqual(lengths, sorted(lengths))
