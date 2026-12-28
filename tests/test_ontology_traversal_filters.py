@@ -32,6 +32,18 @@ class NeighbourFilterTests(unittest.TestCase):
                 neighbours(r, bad)
 
 
+class ShortestPathDepthBoundaryTests(unittest.TestCase):
+    def test_depth_limit_is_exact_boundary(self):
+        from scalvs_metatron.ontology_traversal import shortest_path
+
+        r, ids = build()
+        path = shortest_path(r, ids["u1"], ids["k1"], max_depth=6)
+        self.assertIsNotNone(path)
+        n = len(path)
+        self.assertIsNotNone(shortest_path(r, ids["u1"], ids["k1"], max_depth=n))
+        self.assertIsNone(shortest_path(r, ids["u1"], ids["k1"], max_depth=n - 1))
+
+
 if __name__ == "__main__":
     unittest.main()
 
