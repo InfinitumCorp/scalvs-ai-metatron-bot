@@ -128,6 +128,18 @@ class GraphTests(unittest.TestCase):
         with self.assertRaises(LineageError):
             g.remove_edge(x, c)
 
+    def test_remove_edge_requires_actor_and_failure_is_side_effect_free(self):
+        g, a, t, x, c = chain()
+        n_events, n_edges = len(g.events), len(g.edges)
+        with self.assertRaises(LineageError):
+            g.remove_edge(x, c, actor=" ")
+        with self.assertRaises(LineageError):
+            g.remove_edge(c, x)  # wrong direction
+        self.assertEqual(len(g.events), n_events)
+        self.assertEqual(len(g.edges), n_edges)
+        g.remove_edge(x, c, actor="bob")
+        self.assertEqual(g.events[-1]["actor"], "bob")
+
 
 class QueryTests(unittest.TestCase):
     def test_upstream_and_downstream(self):
