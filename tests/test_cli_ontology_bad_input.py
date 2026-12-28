@@ -40,3 +40,19 @@ class OntologyCliBadInputTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OntologyCliMalformedJsonTest(unittest.TestCase):
+    good = OntologyCliBadInputTest.good
+
+    def test_truncated_json_rejected_then_next_line_served(self) -> None:
+        code, out, err = run_bytes(b'{"principal": {"id": "x"\n' + self.good + b"\n")
+        self.assertEqual(code, 1)
+        self.assertIn("line 1", err)
+        self.assertEqual([o["status"] for o in out], [200])
+
+    def test_non_string_tool_name_does_not_crash(self) -> None:
+        bad = json.dumps({"principal": ADMIN, "tool": 7}).encode()
+        code, out, err = run_bytes(bad + b"\n" + self.good + b"\n")
+        self.assertEqual(out[-1]["status"], 200)
+        self.assertEqual(len(out) + err.count("line 1"), 2)
