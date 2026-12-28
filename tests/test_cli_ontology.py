@@ -107,6 +107,20 @@ class OntologyCliTest(unittest.TestCase):
             self.assertEqual(second[1][0]["status"], 200)
 
 
+class OntologyCliPersistenceTest(unittest.TestCase):
+    def test_store_and_lineage_files_round_trip_across_runs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            store = Path(tmp) / "onto.json"
+            lineage = Path(tmp) / "lineage.json"
+            req = json.dumps({"principal": ADMIN, "method": "GET", "path": "/ontology/schema"})
+            first = run([req], "--store", str(store), "--lineage", str(lineage))
+            second = run([req], "--store", str(store), "--lineage", str(lineage))
+            self.assertEqual((first[0], second[0]), (0, 0))
+            self.assertEqual(first[1][0]["status"], 200)
+            self.assertEqual(first[1][0]["body"], second[1][0]["body"])
+            self.assertTrue(store.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
 
