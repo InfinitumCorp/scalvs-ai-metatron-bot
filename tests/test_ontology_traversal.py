@@ -277,3 +277,18 @@ class FindPathsLimitTests(unittest.TestCase):
         self.assertTrue(paths)
         lengths = [len(p) for p in paths]
         self.assertEqual(lengths, sorted(lengths))
+
+
+class FindPathsSimpleTests(unittest.TestCase):
+    def test_paths_never_revisit_a_node_and_respect_limit(self):
+        r, ids = build()
+        paths = find_paths(r, ids["u1"], ids["i_billing"], max_depth=6)
+        self.assertTrue(paths)
+        for path in paths:
+            nodes = [path[0]["from"]] + [h["to"] for h in path]
+            self.assertEqual(len(nodes), len(set(nodes)))
+        self.assertEqual(len(find_paths(r, ids["u1"], ids["i_billing"], max_depth=6, limit=1)), 1)
+
+    def test_same_source_and_target_is_single_empty_path(self):
+        r, ids = build()
+        self.assertEqual(find_paths(r, ids["u1"], ids["u1"]), [[]])
