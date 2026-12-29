@@ -811,6 +811,15 @@ class HttpAdapterTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["count"], 1)
 
+    def test_unknown_route_over_http_is_404_json(self):
+        status, body = self.request("GET", "/ontology/nope", headers={"X-Test-Role": "admin"})
+        self.assertEqual((status, body["error"]["code"]), (404, "not_found"))
+
+    def test_post_to_read_route_is_rejected_over_http(self):
+        status, body = self.request("POST", "/ontology/schema", body={}, headers={"X-Test-Role": "admin"})
+        self.assertIn(status, (404, 405))
+        self.assertIn("error", body)
+
     def test_missing_or_failed_auth_is_401(self):
         status, body = self.request("GET", "/ontology/schema")
         self.assertEqual((status, body["error"]["code"]), (401, "unauthenticated"))
@@ -863,6 +872,30 @@ class HttpAdapterTests(unittest.TestCase):
         status, body = self.request("POST", "/ontology/actions/escalate_to_human", raw=big,
                                     headers={"X-Test-Role": "admin"})
         self.assertEqual((status, body["error"]["code"]), (413, "payload_too_large"))
+
+    def _raw_post(self, length_header):
+        import socket
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall((
+                "POST /ontology/actions/close_session HTTP/1.1\r\nHost: x\r\n"
+                "X-Test-Role: admin\r\nContent-Length: %s\r\nConnection: close\r\n\r\n" % length_header
+            ).encode())
+            data = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        head, _, payload = data.partition(b"\r\n\r\n")
+        return int(head.split()[1]), json.loads(payload.decode("utf-8"))
+
+    def test_invalid_content_length_is_rejected(self):
+        status, body = self._raw_post("abc")
+        self.assertEqual((status, body["error"]["code"]), (400, "invalid_argument"))
+
+    def test_negative_content_length_is_rejected(self):
+        status, body = self._raw_post("-5")
+        self.assertEqual((status, body["error"]["code"]), (400, "invalid_argument"))
 
     def test_unexpected_handler_error_becomes_a_500_body(self):
         service = create_metatron_service()
