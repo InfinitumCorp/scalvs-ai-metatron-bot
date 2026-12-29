@@ -811,6 +811,15 @@ class HttpAdapterTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["count"], 1)
 
+    def test_unknown_route_over_http_is_404_json(self):
+        status, body = self.request("GET", "/ontology/nope", headers={"X-Test-Role": "admin"})
+        self.assertEqual((status, body["error"]["code"]), (404, "not_found"))
+
+    def test_post_to_read_route_is_rejected_over_http(self):
+        status, body = self.request("POST", "/ontology/schema", body={}, headers={"X-Test-Role": "admin"})
+        self.assertIn(status, (404, 405))
+        self.assertIn("error", body)
+
     def test_missing_or_failed_auth_is_401(self):
         status, body = self.request("GET", "/ontology/schema")
         self.assertEqual((status, body["error"]["code"]), (401, "unauthenticated"))
