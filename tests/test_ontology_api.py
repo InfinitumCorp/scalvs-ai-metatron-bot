@@ -401,6 +401,13 @@ class GraphRouteTests(unittest.TestCase):
         )
         self.assertEqual((status, body["error"]["code"]), (400, "invalid_argument"))
 
+    def test_find_paths_rejects_bad_direction_and_oversized_limit(self):
+        service, ids = seeded()
+        url = f"/ontology/graph/paths/{ids['s1']}/{ids['k1']}"
+        for query in ({"direction": "sideways"}, {"limit": "1000000"}, {"max_depth": "abc"}):
+            status, body = service.handle(ADMIN, "GET", url, query=query)
+            self.assertEqual((status, body["error"]["code"]), (400, "invalid_argument"), query)
+
     def test_traversal_never_routes_through_hidden_rows(self):
         service, ids = seeded(RESTRICTED_POLICIES)
         # u1 belongs to s2 (web, hidden from support agents); the path to m2
